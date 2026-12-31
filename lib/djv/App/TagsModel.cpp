@@ -5,6 +5,8 @@
 
 #include <djv/App/App.h>
 
+#include <djv/Models/ColorModel.h>
+
 #include <tlRender/Timeline/Player.h>
 
 #include <ftk/Core/Context.h>
@@ -21,6 +23,7 @@
 #include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <optional>
 #include <sstream>
 
 namespace djv
@@ -56,7 +59,7 @@ namespace djv
                 return out;
             }
 
-            std::string quoted(const std::string& value)
+            std::string quoteString(const std::string& value)
             {
                 std::string out = "\"";
                 for (char c : value)
@@ -71,6 +74,20 @@ namespace djv
                     out += c;
                 }
                 return out + "\"";
+            }
+
+            //! For a Nuke script, which is Tcl: a bracket or a dollar sign in
+            //! a note would otherwise be run when the script is opened.
+            std::string nukeQuoted(const std::string& value)
+            {
+                std::string out;
+                for (char c : quoteString(value))
+                {
+                    if ('[' == c || ']' == c || '$' == c)
+                        out += '\\';
+                    out += c;
+                }
+                return out;
             }
 
             uint8_t to8(float value)
@@ -93,14 +110,45 @@ namespace djv
                 return std::make_pair(base, ntsc);
             }
 
-            //! Non drop frame timecode.
-            std::string timecode(int64_t frame, int base)
+            //! Whether the timecode of the file is drop frame, which is only
+            //! at 29.97 and 59.94: it is written with a semicolon.
+            bool isDropFrame(const ftk::ImageTags& tags, const std::pair<int, bool>& tb)
+            {
+                if (!tb.second || (tb.first != 30 && tb.first != 60))
+                    return false;
+                const auto i = tags.find("timecode");
+                return i != tags.end() && i->second.find(';') != std::string::npos;
+            }
+
+            //! The frame number of 01:00:00:00.
+            int64_t hourFrame(int base, bool drop)
+            {
+                const int64_t d = drop ? base / 15 : 0;
+                return 3600LL * base - d * 54;
+            }
+
+            //! Timecode from a frame number. Drop frame leaves out the first
+            //! frame numbers of every minute but each tenth.
+            std::string timecode(int64_t frame, int base, bool drop)
             {
                 if (frame < 0)
                     frame = 0;
+                if (drop)
+                {
+                    const int64_t d = base / 15;
+                    const int64_t minute = 60LL * base - d;
+                    const int64_t ten = 600LL * base - d * 9;
+                    const int64_t tens = frame / ten;
+                    const int64_t rest = frame % ten;
+                    frame += d * 9 * tens;
+                    if (rest >= 60LL * base)
+                    {
+                        frame += d * ((rest - d) / minute);
+                    }
+                }
                 char buf[32];
                 std::snprintf(
-                    buf, sizeof(buf), "%02d:%02d:%02d:%02d",
+                    buf, sizeof(buf), drop ? "%02d:%02d:%02d;%02d" : "%02d:%02d:%02d:%02d",
                     static_cast<int>(frame / (3600LL * base)),
                     static_cast<int>((frame / (60LL * base)) % 60),
                     static_cast<int>((frame / base) % 60),
@@ -222,6 +270,27 @@ namespace djv
             std::shared_ptr<ftk::Observable<int64_t> > currentFrame;
             std::shared_ptr<ftk::Observable<SegmentMark> > mark;
 
+            std::shared_ptr<ftk::Observable<int> > filter;
+            std::shared_ptr<ftk::Observable<bool> > loop;
+            std::shared_ptr<ftk::Observable<std::string> > error;
+
+            uint64_t nextID = 1;
+
+            // The segment looped, and what to put back after it.
+            std::weak_ptr<tl::Player> loopPlayer;
+            OTIO_NS::TimeRange loopRange;
+            OTIO_NS::TimeRange loopPrevRange;
+            tl::Loop loopPrev = tl::Loop::Loop;
+
+            // Tags on their way to another version of the file.
+            struct Carry
+            {
+                std::string path;
+                bool save = false;
+                Snapshot data;
+            };
+            std::optional<Carry> carry;
+
             std::vector<Snapshot> undo;
             double rate = 24.0;
             ftk::Path path;
@@ -256,6 +325,9 @@ namespace djv
                 std::make_pair<int64_t, int64_t>(0, 0));
             p.currentFrame = ftk::Observable<int64_t>::create(0);
             p.mark = ftk::Observable<SegmentMark>::create(SegmentMark());
+            p.filter = ftk::Observable<int>::create(-1);
+            p.loop = ftk::Observable<bool>::create(false);
+            p.error = ftk::Observable<std::string>::create();
 
             p.playerObserver = ftk::Observer<std::shared_ptr<tl::Player> >::create(
                 app->observePlayer(),
@@ -324,6 +396,11 @@ namespace djv
             return _p->range;
         }
 
+        double TagsModel::getRate() const
+        {
+            return _p->rate;
+        }
+
         std::shared_ptr<ftk::IObservable<int64_t> > TagsModel::observeCurrentFrame() const
         {
             return _p->currentFrame;
@@ -332,6 +409,28 @@ namespace djv
         std::shared_ptr<ftk::IObservable<SegmentMark> > TagsModel::observeMark() const
         {
             return _p->mark;
+        }
+
+        std::shared_ptr<ftk::IObservable<int> > TagsModel::observeFilter() const
+        {
+            return _p->filter;
+        }
+
+        void TagsModel::setFilter(int value)
+        {
+            FTK_P();
+            p.filter->setIfChanged(
+                value >= 0 && value < static_cast<int>(p.tags->get().size()) ? value : -1);
+        }
+
+        std::shared_ptr<ftk::IObservable<bool> > TagsModel::observeLoop() const
+        {
+            return _p->loop;
+        }
+
+        std::shared_ptr<ftk::IObservable<std::string> > TagsModel::observeError() const
+        {
+            return _p->error;
         }
 
         void TagsModel::markStart()
@@ -438,7 +537,9 @@ namespace djv
                     --segment.tag;
                 segments.push_back(segment);
             }
+            setLoop(false);
             p.selected->setIfChanged(-1);
+            p.filter->setIfChanged(-1);
             p.tags->setIfChanged(tags);
             p.segments->setIfChanged(segments);
             _save();
@@ -467,10 +568,12 @@ namespace djv
             segment.tag = tag;
             segment.start = mark.start;
             segment.end = mark.hasEnd ? mark.end : mark.start;
+            segment.id = p.nextID++;
             segments.push_back(segment);
+            _sort(segments);
+            setLoop(false);
             p.selected->setIfChanged(-1);
             p.segments->setIfChanged(segments);
-            _sort();
             clearMark();
             _save();
         }
@@ -487,8 +590,24 @@ namespace djv
             {
                 std::swap(segment.start, segment.end);
             }
+            segment.id = segments[index].id;
+            // In order by start, which is the order of the cuts in the EDL
+            // and XML. The selection stays with its segment.
+            const int selected = p.selected->get();
+            const uint64_t selectedID = selected >= 0 && selected < static_cast<int>(segments.size()) ?
+                segments[selected].id :
+                0;
             segments[index] = segment;
+            _sort(segments);
             p.segments->setIfChanged(segments);
+            for (size_t i = 0; i < segments.size(); ++i)
+            {
+                if (selectedID != 0 && segments[i].id == selectedID)
+                {
+                    p.selected->setIfChanged(static_cast<int>(i));
+                }
+            }
+            _loopUpdate();
             _save();
         }
 
@@ -502,6 +621,7 @@ namespace djv
             segments.erase(segments.begin() + index);
             if (index == p.selected->get())
             {
+                setLoop(false);
                 p.selected->setIfChanged(-1);
             }
             else if (index < p.selected->get())
@@ -510,6 +630,191 @@ namespace djv
             }
             p.segments->setIfChanged(segments);
             _save();
+        }
+
+        void TagsModel::editSegment(uint64_t id, const std::function<void(Segment&)>& func)
+        {
+            const auto segments = _p->segments->get();
+            for (size_t i = 0; i < segments.size(); ++i)
+            {
+                if (segments[i].id == id)
+                {
+                    Segment segment = segments[i];
+                    func(segment);
+                    setSegment(static_cast<int>(i), segment);
+                    break;
+                }
+            }
+        }
+
+        void TagsModel::removeSegmentID(uint64_t id)
+        {
+            const auto segments = _p->segments->get();
+            for (size_t i = 0; i < segments.size(); ++i)
+            {
+                if (segments[i].id == id)
+                {
+                    removeSegment(static_cast<int>(i));
+                    break;
+                }
+            }
+        }
+
+        std::string TagsModel::assign(int tag)
+        {
+            FTK_P();
+            const auto tags = p.tags->get();
+            if (!p.player)
+                return std::string();
+            if (tag < 0 || tag >= static_cast<int>(tags.size()))
+                return ftk::Format("There is no tag {0}.").arg(tag + 1).str();
+            const SegmentMark mark = p.mark->get();
+            if (mark.hasStart)
+            {
+                addSegment(tag);
+                return ftk::Format("{0}: {1} - {2}").
+                    arg(tags[tag].name).
+                    arg(std::to_string(mark.start)).
+                    arg(std::to_string(mark.hasEnd ? mark.end : mark.start)).str();
+            }
+            const int selected = p.selected->get();
+            const auto segments = p.segments->get();
+            if (selected >= 0 && selected < static_cast<int>(segments.size()))
+            {
+                Segment segment = segments[selected];
+                segment.tag = tag;
+                setSegment(selected, segment);
+                return ftk::Format("{0} is now {1}").arg(segment.name).arg(tags[tag].name).str();
+            }
+            return "Mark a range with [ and ] first.";
+        }
+
+        void TagsModel::step(bool next)
+        {
+            FTK_P();
+            const auto segments = p.segments->get();
+            const int filter = p.filter->get();
+            // From the selected segment while the playhead is in it, so two
+            // that start on the same frame are both reached.
+            const int64_t frame = p.currentFrame->get();
+            const int selected = p.selected->get();
+            const bool fromSelected =
+                selected >= 0 &&
+                selected < static_cast<int>(segments.size()) &&
+                frame >= segments[selected].start &&
+                frame <= segments[selected].end;
+            int out = -1;
+            for (int i = 0; i < static_cast<int>(segments.size()); ++i)
+            {
+                if (filter >= 0 && segments[i].tag != filter)
+                    continue;
+                if (next)
+                {
+                    if (fromSelected ? i > selected : segments[i].start > frame)
+                    {
+                        out = i;
+                        break;
+                    }
+                }
+                else if (fromSelected ? i < selected : segments[i].start < frame)
+                {
+                    out = i;
+                }
+            }
+            if (out >= 0)
+            {
+                select(out);
+            }
+        }
+
+        bool TagsModel::setLoop(bool value)
+        {
+            FTK_P();
+            if (!value)
+            {
+                if (p.loop->get())
+                {
+                    auto player = p.loopPlayer.lock();
+                    // Unless they were changed since, by hand.
+                    if (player && player->getInOutRange() == p.loopRange)
+                    {
+                        player->setInOutRange(p.loopPrevRange);
+                        player->setLoop(p.loopPrev);
+                    }
+                    p.loopPlayer.reset();
+                    p.loop->setIfChanged(false);
+                }
+                return true;
+            }
+            if (p.loop->get())
+                return true;
+            if (!p.player)
+                return false;
+            const auto segments = p.segments->get();
+            int index = p.selected->get();
+            if (index < 0 || index >= static_cast<int>(segments.size()))
+            {
+                index = -1;
+                const int64_t frame = p.currentFrame->get();
+                const int filter = p.filter->get();
+                for (size_t i = 0; i < segments.size(); ++i)
+                {
+                    if ((filter < 0 || segments[i].tag == filter) &&
+                        frame >= segments[i].start &&
+                        frame <= segments[i].end)
+                    {
+                        index = static_cast<int>(i);
+                    }
+                }
+            }
+            if (index < 0)
+                return false;
+            p.selected->setIfChanged(index);
+            p.loopPlayer = p.player;
+            p.loopPrevRange = p.player->getInOutRange();
+            p.loopPrev = p.player->getLoop();
+            p.loopRange = p.loopPrevRange;
+            p.loop->setIfChanged(true);
+            _loopUpdate();
+            p.player->setLoop(tl::Loop::Loop);
+            p.player->seek(p.loopRange.start_time());
+            if (tl::Playback::Stop == p.player->getPlayback())
+            {
+                p.player->forward();
+            }
+            return true;
+        }
+
+        void TagsModel::_loopUpdate()
+        {
+            FTK_P();
+            if (!p.loop->get())
+                return;
+            const auto& segments = p.segments->get();
+            const int selected = p.selected->get();
+            auto player = p.loopPlayer.lock();
+            if (!player || selected < 0 || selected >= static_cast<int>(segments.size()))
+            {
+                setLoop(false);
+                return;
+            }
+            const auto range = p.range->get();
+            const int64_t start = std::clamp(segments[selected].start, range.first, range.second);
+            const int64_t end = std::clamp(segments[selected].end, start, range.second);
+            player->setInOutRange(OTIO_NS::TimeRange::range_from_start_end_time_inclusive(
+                OTIO_NS::RationalTime(static_cast<double>(start), p.rate),
+                OTIO_NS::RationalTime(static_cast<double>(end), p.rate)));
+            p.loopRange = player->getInOutRange();
+        }
+
+        void TagsModel::carryTo(const ftk::Path& path, bool save)
+        {
+            FTK_P();
+            p.carry.reset();
+            if (!p.segments->get().empty())
+            {
+                p.carry = Private::Carry{ path.get(), save, { p.tags->get(), p.segments->get() } };
+            }
         }
 
         void TagsModel::select(int index)
@@ -521,12 +826,14 @@ namespace djv
                 index = -1;
             }
             p.selected->setIfChanged(index);
+            _loopUpdate();
             if (!p.player)
                 return;
             if (index >= 0)
             {
                 // Jump to it; the player's in and out points stay as they
-                // are, so playback is never limited to the segment.
+                // are, so playback is not limited to the segment unless it
+                // is being looped.
                 p.player->seek(OTIO_NS::RationalTime(segments[index].start, p.rate));
             }
         }
@@ -543,7 +850,9 @@ namespace djv
                 return;
             const Snapshot snapshot = p.undo.back();
             p.undo.pop_back();
+            setLoop(false);
             p.selected->setIfChanged(-1);
+            p.filter->setIfChanged(-1);
             p.tags->setIfChanged(snapshot.tags);
             p.segments->setIfChanged(snapshot.segments);
             _save();
@@ -552,8 +861,11 @@ namespace djv
         void TagsModel::_playerUpdate()
         {
             FTK_P();
+            setLoop(false);
             p.undo.clear();
             p.selected->setIfChanged(-1);
+            p.filter->setIfChanged(-1);
+            p.error->setIfChanged(std::string());
             p.mark->setIfChanged(SegmentMark());
             if (p.player)
             {
@@ -623,6 +935,11 @@ namespace djv
             std::string exportBase(const ftk::Path& path)
             {
                 std::string base = path.getBase();
+                if (!path.isSeq())
+                {
+                    // Not a frame number: the version, in "shot_v001.mov".
+                    base += path.getNum();
+                }
                 while (!base.empty() && (base.back() == '.' || base.back() == '_'))
                 {
                     base.pop_back();
@@ -631,55 +948,141 @@ namespace djv
             }
         }
 
-        void TagsModel::_load()
+        std::filesystem::path TagsModel::_fallbackPath() const
+        {
+            // Where the tags go when the media's folder cannot be written,
+            // a camera card or a client's drive: beside the settings, named
+            // for the file and where it is.
+            FTK_P();
+            auto app = p.app.lock();
+            if (!app || app->getSettingsPath().empty())
+                return std::filesystem::path();
+            const std::filesystem::path sidecar = sidecarPath(p.path);
+            uint64_t hash = 14695981039346656037ULL;
+            for (unsigned char c : forwardSlashes(ftk::fromFileSystem(sidecar)))
+            {
+                hash = (hash ^ c) * 1099511628211ULL;
+            }
+            char buf[32];
+            std::snprintf(buf, sizeof(buf), "%016llx_", static_cast<unsigned long long>(hash));
+            return app->getSettingsPath().parent_path() / "tags" /
+                ftk::toFileSystem(buf + ftk::fromFileSystem(sidecar.filename()));
+        }
+
+        void TagsModel::_error(const std::string& value)
         {
             FTK_P();
-            std::vector<Segment> segments;
-            try
-            {
-                std::ifstream file(sidecarPath(p.path));
-                if (file.is_open())
-                {
-                    nlohmann::json json;
-                    file >> json;
-                    std::vector<Tag> tags;
-                    for (const auto& j : json.at("tags"))
-                    {
-                        Tag tag;
-                        tag.name = j.at("name").get<std::string>();
-                        const auto c = j.at("color");
-                        tag.color = ftk::Color4F(c.at(0).get<float>(), c.at(1).get<float>(), c.at(2).get<float>());
-                        tags.push_back(tag);
-                    }
-                    for (const auto& j : json.at("segments"))
-                    {
-                        Segment segment;
-                        segment.name = j.at("name").get<std::string>();
-                        segment.tag = j.at("tag").get<int>();
-                        segment.start = j.at("start").get<int64_t>();
-                        segment.end = j.at("end").get<int64_t>();
-                        segment.note = j.value("note", std::string());
-                        segments.push_back(segment);
-                    }
-                    if (!tags.empty())
-                    {
-                        p.tags->setIfChanged(tags);
-                    }
-                }
-            }
-            catch (const std::exception& e)
+            if (!value.empty())
             {
                 if (auto context = p.context.lock())
                 {
                     context->getLogSystem()->print(
                         "djv::app::TagsModel",
-                        ftk::Format("Cannot read the tags: {0}").arg(e.what()),
+                        value,
                         ftk::LogType::Error);
                 }
             }
+            p.error->setIfChanged(value);
+        }
+
+        void TagsModel::_load()
+        {
+            FTK_P();
+            std::vector<Segment> segments;
+
+            // Beside the media, or in the settings when that could not be
+            // written; the newer when there are both.
+            std::error_code ec;
+            std::filesystem::path path = sidecarPath(p.path);
+            const std::filesystem::path fallback = _fallbackPath();
+            if (!fallback.empty() && std::filesystem::exists(fallback, ec))
+            {
+                std::error_code ec2;
+                const auto a = std::filesystem::last_write_time(path, ec2);
+                const auto b = std::filesystem::last_write_time(fallback, ec);
+                if (ec2 || (!ec && b > a))
+                {
+                    path = fallback;
+                }
+            }
+
+            bool found = false;
+            bool damaged = false;
+            std::string what;
+            {
+                std::ifstream file(path);
+                if (file.is_open())
+                {
+                    found = true;
+                    try
+                    {
+                        nlohmann::json json;
+                        file >> json;
+                        std::vector<Tag> tags;
+                        for (const auto& j : json.at("tags"))
+                        {
+                            Tag tag;
+                            tag.name = j.at("name").get<std::string>();
+                            const auto c = j.at("color");
+                            tag.color = ftk::Color4F(c.at(0).get<float>(), c.at(1).get<float>(), c.at(2).get<float>());
+                            tags.push_back(tag);
+                        }
+                        for (const auto& j : json.at("segments"))
+                        {
+                            Segment segment;
+                            segment.name = j.at("name").get<std::string>();
+                            segment.tag = j.at("tag").get<int>();
+                            segment.start = j.at("start").get<int64_t>();
+                            segment.end = j.at("end").get<int64_t>();
+                            segment.note = j.value("note", std::string());
+                            segment.id = p.nextID++;
+                            segments.push_back(segment);
+                        }
+                        if (!tags.empty())
+                        {
+                            p.tags->setIfChanged(tags);
+                        }
+                    }
+                    catch (const std::exception& e)
+                    {
+                        damaged = true;
+                        what = e.what();
+                        segments.clear();
+                    }
+                }
+            }
+            if (damaged)
+            {
+                // Put aside, not left to be written over by the next edit.
+                std::filesystem::path aside = path;
+                aside += ".damaged";
+                std::filesystem::rename(path, aside, ec);
+                _error(ftk::Format("Cannot read the tags; the file is kept as {0} ({1})").
+                    arg(ftk::fromFileSystem((ec ? path : aside).filename())).
+                    arg(what));
+            }
+
+            // From the version before, if this one has none of its own.
+            bool save = false;
+            if (p.carry.has_value())
+            {
+                if (!found && p.carry->path == p.path.get())
+                {
+                    p.tags->setIfChanged(p.carry->data.tags);
+                    segments = p.carry->data.segments;
+                    save = p.carry->save;
+                }
+                p.carry.reset();
+            }
+
             // The tags carry over to a file that has none of its own, so
             // they are set up once per job.
+            _sort(segments);
             p.segments->setIfChanged(segments);
+            if (save)
+            {
+                _save();
+            }
         }
 
         void TagsModel::_save()
@@ -687,6 +1090,7 @@ namespace djv
             FTK_P();
             if (p.path.isEmpty())
                 return;
+            std::string text;
             try
             {
                 nlohmann::json json;
@@ -707,19 +1111,65 @@ namespace djv
                         { "end", segment.end },
                         { "note", segment.note } });
                 }
-                std::ofstream file(sidecarPath(p.path));
-                file << json.dump(2);
+                text = json.dump(2);
             }
             catch (const std::exception& e)
             {
-                if (auto context = p.context.lock())
+                _error(ftk::Format("Cannot save the tags: {0}").arg(e.what()));
+                return;
+            }
+            // Written whole beside the file and then swapped in, so what is
+            // there is never half a file.
+            auto write = [&text](const std::filesystem::path& path)
+            {
+                std::filesystem::path tmp = path;
+                tmp += ".tmp";
+                std::error_code ec;
                 {
-                    context->getLogSystem()->print(
-                        "djv::app::TagsModel",
-                        ftk::Format("Cannot save the tags: {0}").arg(e.what()),
-                        ftk::LogType::Error);
+                    std::ofstream file(tmp, std::ios::binary | std::ios::trunc);
+                    file << text;
+                    file.close();
+                    if (file.fail())
+                    {
+                        std::filesystem::remove(tmp, ec);
+                        return false;
+                    }
+                }
+                std::filesystem::rename(tmp, path, ec);
+                if (ec)
+                {
+                    std::error_code ec2;
+                    std::filesystem::remove(tmp, ec2);
+                    return false;
+                }
+                return true;
+            };
+            const std::filesystem::path fallback = _fallbackPath();
+            std::error_code ec;
+            if (write(sidecarPath(p.path)))
+            {
+                if (!fallback.empty())
+                {
+                    std::filesystem::remove(fallback, ec);
+                }
+                _error(std::string());
+                return;
+            }
+            if (!fallback.empty())
+            {
+                std::filesystem::create_directories(fallback.parent_path(), ec);
+                if (write(fallback))
+                {
+                    const std::string message =
+                        "The media folder is read-only: the tags are saved in the DJV settings folder.";
+                    if (p.error->get() != message)
+                    {
+                        _error(message);
+                    }
+                    return;
                 }
             }
+            _error("Cannot save the tags: neither the media folder nor the settings folder can be written.");
         }
 
         void TagsModel::_pushUndo()
@@ -732,10 +1182,8 @@ namespace djv
             }
         }
 
-        void TagsModel::_sort()
+        void TagsModel::_sort(std::vector<Segment>& segments) const
         {
-            FTK_P();
-            auto segments = p.segments->get();
             std::stable_sort(
                 segments.begin(),
                 segments.end(),
@@ -743,7 +1191,6 @@ namespace djv
                 {
                     return a.start < b.start;
                 });
-            p.segments->setIfChanged(segments);
         }
 
         std::string TagsModel::getExportPath(const std::string& suffix) const
@@ -782,10 +1229,28 @@ namespace djv
             const int64_t last = range.second + offset;
             const std::string outPath = withExt(path.empty() ? exportBase(p.path) + "_tags.nk" : path, ".nk");
 
+            // The input color space of the file here.
+            std::string colorSpace;
+            if (auto app = p.app.lock())
+            {
+                auto colorModel = app->getColorModel();
+                const auto& options = colorModel->getOCIOOptions();
+                if (options.enabled)
+                {
+                    colorSpace = colorModel->resolveLayerInput(
+                        p.path.get(),
+                        p.player ? p.player->getIOInfo().tags : ftk::ImageTags());
+                    if (colorSpace.empty())
+                    {
+                        colorSpace = options.input;
+                    }
+                }
+            }
+
             std::stringstream ss;
             ss << "#! Nuke script written by DJV_APFX\n";
             ss << "version 13.0\n";
-            ss << "Root {\n inputs 0\n name " << quoted(forwardSlashes(outPath)) << "\n";
+            ss << "Root {\n inputs 0\n name " << nukeQuoted(forwardSlashes(outPath)) << "\n";
             ss << " first_frame " << first << "\n last_frame " << last << "\n";
             ss << " fps " << p.rate << "\n}\n";
 
@@ -796,7 +1261,7 @@ namespace djv
                 const Tag tag = s.tag >= 0 && s.tag < static_cast<int>(tags.size()) ? tags[s.tag] : Tag();
                 ss << "BackdropNode {\n inputs 0\n name " << scriptName(s.name + "_bd") << "\n";
                 ss << " tile_color 0x" << hexColor(tag.color) << "ff\n";
-                ss << " label " << quoted(s.name + "\n" + tag.name + "\n" +
+                ss << " label " << nukeQuoted(s.name + "\n" + tag.name + "\n" +
                     std::to_string(s.start + offset) + "-" + std::to_string(s.end + offset)) << "\n";
                 ss << " note_font_size 30\n";
                 ss << " xpos " << (static_cast<int>(i) * step - 60) << "\n ypos 120\n";
@@ -808,13 +1273,33 @@ namespace djv
                 if (s.note.empty())
                     continue;
                 ss << "StickyNote {\n inputs 0\n name " << scriptName(s.name + "_note") << "\n";
-                ss << " label " << quoted(s.note) << "\n";
+                ss << " label " << nukeQuoted(s.note) << "\n";
                 ss << " note_font_size 14\n";
                 ss << " xpos " << (static_cast<int>(i) * step - 50) << "\n ypos 330\n}\n";
             }
-            ss << "Read {\n inputs 0\n file " << quoted(file) << "\n";
+            ss << "Read {\n inputs 0\n file " << nukeQuoted(file) << "\n";
             ss << " first " << first << "\n last " << last << "\n";
             ss << " origfirst " << first << "\n origlast " << last << "\n origset true\n";
+            if (!colorSpace.empty())
+            {
+                // Named in the label, and set when the script is opened if
+                // Nuke's own color configuration has it; a name it does not
+                // have would be an error on the node. Then the script takes
+                // itself off, so a color space chosen later stays.
+                ss << " label " << nukeQuoted(colorSpace) << "\n";
+                ss << " onCreate " << nukeQuoted(
+                    "n = nuke.thisNode()\n"
+                    "try:\n"
+                    "    n['onCreate'].setValue('')\n"
+                    "    c = " + quoteString(colorSpace) + "\n"
+                    "    for v in n['colorspace'].values():\n"
+                    "        v = v.split('\\t')[0]\n"
+                    "        if v == c or v.endswith((' - ' + c, '/' + c)):\n"
+                    "            n['colorspace'].setValue(v)\n"
+                    "            break\n"
+                    "except Exception:\n"
+                    "    pass\n") << "\n";
+            }
             ss << " name MainFootage\n xpos 0\n ypos -200\n}\n";
             ss << "Dot {\n name Dot_main\n xpos 34\n ypos -80\n}\n";
             ss << "set N_main [stack 0]\n";
@@ -871,8 +1356,8 @@ namespace djv
             ss << "# Background: SOLVFXRenderer.exe -t \"" << forwardSlashes(pyPath) << "\"\n";
             ss << "# Open in the GUI: SOLVFX.exe -l \"" << forwardSlashes(pyPath) << "\"\n";
             ss << "import NatronEngine\n\n";
-            ss << "MOV = " << quoted(file) << "\n";
-            ss << "OUT = " << quoted(solvPath) << "\n";
+            ss << "MOV = " << quoteString(file) << "\n";
+            ss << "OUT = " << quoteString(solvPath) << "\n";
             ss << "FIRST = " << (range.first + offset) << "\n";
             ss << "LAST = " << (range.second + offset) << "\n";
             ss << "FPS = " << p.rate << "\n";
@@ -882,11 +1367,11 @@ namespace djv
             for (const auto& s : segments)
             {
                 const Tag tag = s.tag >= 0 && s.tag < static_cast<int>(tags.size()) ? tags[s.tag] : Tag();
-                ss << "    (" << quoted(scriptName(s.name)) << ", "
-                    << quoted(s.name + " - " + tag.name) << ", "
+                ss << "    (" << quoteString(scriptName(s.name)) << ", "
+                    << quoteString(s.name + " - " + tag.name) << ", "
                     << (s.start + offset) << ", " << (s.end + offset) << ", ("
                     << tag.color.r << ", " << tag.color.g << ", " << tag.color.b << "), "
-                    << quoted(s.note) << "),\n";
+                    << quoteString(s.note) << "),\n";
             }
             ss << "]\n\n";
             ss << R"PY(def backdrop_label(text, size=30):
@@ -966,12 +1451,14 @@ except Exception:
             const auto& tags = p.tags->get();
             const auto& segments = p.segments->get();
             const auto range = p.range->get();
-            const int base = timebase(p.rate).first;
+            const auto tb = timebase(p.rate);
+            const int base = tb.first;
+            const bool drop = p.player && isDropFrame(p.player->getIOInfo().tags, tb);
             // DJV numbers a movie's frames from its embedded timecode, so
             // the frames are the source timecode as they are. The markers
             // sequence starts at the source timecode too, so it lines up
             // with the editor's cut; one without timecode at 01:00:00:00.
-            const int64_t recStart = markers && range.first > 0 ? range.first : 3600LL * base;
+            const int64_t recStart = markers && range.first > 0 ? range.first : hourFrame(base, drop);
             const std::string clipName = p.path.getFileName();
             const std::string outPath = withExt(path.empty() ? exportBase(p.path) + (markers ? "_markers.edl" : "_cuts.edl") : path, ".edl");
 
@@ -982,23 +1469,23 @@ except Exception:
 
             std::stringstream ss;
             ss << "TITLE: " << ftk::Path(outPath).getBase() << "\r\n";
-            ss << "FCM: NON-DROP FRAME\r\n\r\n";
+            ss << (drop ? "FCM: DROP FRAME\r\n\r\n" : "FCM: NON-DROP FRAME\r\n\r\n");
             char buf[256];
             if (markers)
             {
                 const int64_t duration = range.second - range.first + 1;
                 std::snprintf(buf, sizeof(buf), "%03d  AX       V     C        %s %s %s %s\r\n",
                     1,
-                    timecode(range.first, base).c_str(),
-                    timecode(range.first + duration, base).c_str(),
-                    timecode(recStart, base).c_str(),
-                    timecode(recStart + duration, base).c_str());
+                    timecode(range.first, base, drop).c_str(),
+                    timecode(range.first + duration, base, drop).c_str(),
+                    timecode(recStart, base, drop).c_str(),
+                    timecode(recStart + duration, base, drop).c_str());
                 ss << buf;
                 ss << "* FROM CLIP NAME: " << clipName << "\r\n";
                 for (const auto& s : segments)
                 {
                     const Tag tag = tagOf(s);
-                    ss << "* LOC: " << timecode(recStart + s.start - range.first, base) << " "
+                    ss << "* LOC: " << timecode(recStart + s.start - range.first, base, drop) << " "
                         << locatorColor(tag.color) << "  " << s.name << " " << tag.name << " ("
                         << (s.end - s.start + 1) << " frames)";
                     if (!s.note.empty())
@@ -1021,10 +1508,10 @@ except Exception:
                     const int64_t out = s.end + 1;
                     std::snprintf(buf, sizeof(buf), "%03d  AX       V     C        %s %s %s %s\r\n",
                         event++,
-                        timecode(in, base).c_str(),
-                        timecode(out, base).c_str(),
-                        timecode(rec, base).c_str(),
-                        timecode(rec + out - in, base).c_str());
+                        timecode(in, base, drop).c_str(),
+                        timecode(out, base, drop).c_str(),
+                        timecode(rec, base, drop).c_str(),
+                        timecode(rec + out - in, base, drop).c_str());
                     ss << buf;
                     ss << "* FROM CLIP NAME: " << clipName << "\r\n";
                     ss << "* COMMENT: " << s.name << " " << tag.name << "\r\n";
@@ -1055,6 +1542,22 @@ except Exception:
             const auto& segments = p.segments->get();
             const auto range = p.range->get();
             const auto tb = timebase(p.rate);
+            const tl::IOInfo info = p.player ? p.player->getIOInfo() : tl::IOInfo();
+            const bool drop = isDropFrame(info.tags, tb);
+            const std::string display = drop ? "DF" : "NDF";
+            // The editor's sound: a mono track for each of the first two
+            // channels, linked to the picture.
+            const int channels = static_cast<int>(info.audio.channelCount);
+            const int audioTracks = std::min(channels, 2);
+            const ftk::Size2I size = !info.video.empty() ? info.video.front().size : ftk::Size2I();
+            std::stringstream videoFormat;
+            if (size.w > 0 && size.h > 0)
+            {
+                videoFormat << "<samplecharacteristics><rate><timebase>" << tb.first << "</timebase><ntsc>"
+                    << (tb.second ? "TRUE" : "FALSE") << "</ntsc></rate><width>" << size.w
+                    << "</width><height>" << size.h
+                    << "</height><pixelaspectratio>square</pixelaspectratio></samplecharacteristics>";
+            }
             const int64_t duration = range.second - range.first + 1;
             const std::string clipName = p.path.getFileName();
             const std::string outPath = withExt(path.empty() ? exportBase(p.path) + (markers ? "_markers.xml" : "_cuts.xml") : path, ".xml");
@@ -1078,16 +1581,55 @@ except Exception:
                     f << "<file id=\"file-1\"><name>" << xmlEscape(clipName) << "</name>"
                         << "<pathurl>" << xmlEscape(pathURL(p.path.get())) << "</pathurl>"
                         << rate.str() << "<duration>" << duration << "</duration>"
-                        << "<timecode>" << rate.str() << "<string>" << timecode(range.first, tb.first)
+                        << "<timecode>" << rate.str() << "<string>" << timecode(range.first, tb.first, drop)
                         << "</string><frame>" << range.first << "</frame>"
-                        << "<displayformat>NDF</displayformat></timecode>"
-                        << "<media><video></video><audio></audio></media></file>";
+                        << "<displayformat>" << display << "</displayformat></timecode>"
+                        << "<media><video>" << videoFormat.str() << "</video>";
+                    if (audioTracks > 0)
+                    {
+                        f << "<audio><samplecharacteristics><depth>16</depth><samplerate>"
+                            << info.audio.sampleRate << "</samplerate></samplecharacteristics>"
+                            << "<channelcount>" << channels << "</channelcount></audio>";
+                    }
+                    f << "</media></file>";
                 }
                 else
                 {
                     f << "<file id=\"file-1\"/>";
                 }
                 return f.str();
+            };
+            // The picture is clip item N, and its sound N-a1 and N-a2.
+            auto links = [&](int id)
+            {
+                std::stringstream l;
+                if (audioTracks > 0)
+                {
+                    l << "<link><linkclipref>clipitem-" << id << "</linkclipref><mediatype>video</mediatype>"
+                        << "<trackindex>1</trackindex><clipindex>" << id << "</clipindex></link>";
+                    for (int t = 1; t <= audioTracks; ++t)
+                    {
+                        l << "<link><linkclipref>clipitem-" << id << "-a" << t << "</linkclipref>"
+                            << "<mediatype>audio</mediatype><trackindex>" << t << "</trackindex><clipindex>"
+                            << id << "</clipindex></link>";
+                    }
+                }
+                return l.str();
+            };
+            std::vector<std::stringstream> audioItems(audioTracks);
+            auto audioClipItems = [&](int id, const std::string& name, int64_t start, int64_t end,
+                int64_t in, int64_t out)
+            {
+                for (int t = 1; t <= audioTracks; ++t)
+                {
+                    audioItems[t - 1] << "<clipitem id=\"clipitem-" << id << "-a" << t << "\"><name>"
+                        << xmlEscape(name) << "</name><enabled>TRUE</enabled><duration>" << duration
+                        << "</duration>" << rate.str()
+                        << "<start>" << start << "</start><end>" << end << "</end>"
+                        << "<in>" << in << "</in><out>" << out << "</out><file id=\"file-1\"/>"
+                        << "<sourcetrack><mediatype>audio</mediatype><trackindex>" << t
+                        << "</trackindex></sourcetrack>" << links(id) << "</clipitem>\n";
+                }
             };
             auto clipItem = [&](int id, const std::string& name, int64_t start, int64_t end,
                 int64_t in, int64_t out, const std::string& label, const std::string& note)
@@ -1106,7 +1648,8 @@ except Exception:
                 {
                     c << "<comments><mastercomment1>" << xmlEscape(note) << "</mastercomment1></comments>";
                 }
-                c << "</clipitem>\n";
+                c << links(id) << "</clipitem>\n";
+                audioClipItems(id, name, start, end, in, out);
                 return c.str();
             };
 
@@ -1152,10 +1695,26 @@ except Exception:
             ss << "<xmeml version=\"4\">\n<sequence id=\"sequence-1\">\n";
             ss << "<name>" << xmlEscape(seqName) << "</name>\n";
             ss << "<duration>" << sequenceDuration << "</duration>\n" << rate.str() << "\n";
-            const int64_t seqStart = markers && range.first > 0 ? range.first : 3600LL * tb.first;
-            ss << "<timecode>" << rate.str() << "<string>" << timecode(seqStart, tb.first)
-                << "</string><frame>" << seqStart << "</frame><displayformat>NDF</displayformat></timecode>\n";
-            ss << "<media><video><track>\n" << items.str() << "</track></video></media>\n";
+            const int64_t seqStart = markers && range.first > 0 ? range.first : hourFrame(tb.first, drop);
+            ss << "<timecode>" << rate.str() << "<string>" << timecode(seqStart, tb.first, drop)
+                << "</string><frame>" << seqStart << "</frame><displayformat>" << display << "</displayformat></timecode>\n";
+            ss << "<media><video>";
+            if (!videoFormat.str().empty())
+            {
+                ss << "<format>" << videoFormat.str() << "</format>";
+            }
+            ss << "<track>\n" << items.str() << "</track></video>\n";
+            if (audioTracks > 0)
+            {
+                ss << "<audio>";
+                for (int t = 1; t <= audioTracks; ++t)
+                {
+                    ss << "<track>\n" << audioItems[t - 1].str() << "<outputchannelindex>" << t
+                        << "</outputchannelindex></track>\n";
+                }
+                ss << "</audio>";
+            }
+            ss << "</media>\n";
             ss << sequenceMarkers.str();
             ss << "</sequence>\n</xmeml>\n";
 

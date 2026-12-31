@@ -3,7 +3,6 @@
 
 #pragma once
 
-#include <djv/UI/Guides.h>
 #include <djv/App/Export.h>
 #include <djv/Models/Export.h>
 #include <djv/Models/SettingsModel.h>
@@ -12,6 +11,9 @@
 
 #include <ftk/UI/App.h>
 #include <ftk/Core/ObservableList.h>
+
+// Whole, not forward declared: detectCuts() has a json default argument.
+#include <nlohmann/json.hpp>
 
 #include <filesystem>
 #include <functional>
@@ -35,8 +37,11 @@ namespace djv
 
         class AnnotationsModel;
         class AppInfoModel;
+        class ExportQueue;
         class AudioModel;
         class ColorModel;
+        class ColorTabsModel;
+        class DisplaysModel;
         class CommandsModel;
         class DrawModel;
         class FilesModel;
@@ -107,6 +112,13 @@ namespace djv
             //! Get the color model.
             DJV_APP_API const std::shared_ptr<models::ColorModel>& getColorModel() const;
 
+            //! Get the color tabs model.
+            DJV_APP_API const std::shared_ptr<models::ColorTabsModel>& getColorTabsModel() const;
+
+            //! Get the displays model: the secondary window's monitor and
+            //! color.
+            DJV_APP_API const std::shared_ptr<models::DisplaysModel>& getDisplaysModel() const;
+
             //! Get the viewport model.
             DJV_APP_API const std::shared_ptr<models::ViewportModel>& getViewportModel() const;
 
@@ -125,6 +137,14 @@ namespace djv
             //! Get the review annotations model.
             DJV_APP_API const std::shared_ptr<models::AnnotationsModel>& getAnnotationsModel() const;
 
+            //! Get the export queue.
+            DJV_APP_API const std::shared_ptr<models::ExportQueue>& getExportQueue() const;
+
+            //! Ask before quitting while exports are running, cancel them if
+            //! the answer is to quit, and then ask about the review as
+            //! confirmClose() does.
+            void confirmExit(const std::function<void()>& onProceed);
+
 
             //! Get the drawing state model.
             DJV_APP_API const std::shared_ptr<models::DrawModel>& getDrawModel() const;
@@ -139,6 +159,14 @@ namespace djv
             //! Seek to the review marker after (or before) the current frame,
             //! wrapping around at the ends. Does nothing without a marker.
             void seekReviewMarker(bool next);
+
+            //! Find the cuts in the current file and mark each one, on a
+            //! thread of its own with a progress dialog (see DetectCuts).
+            //! Without arguments, as from the menu, a dialog asks first what
+            //! the markers are called and their color; with an object, it
+            //! runs straight away, with its "Name" and "Color" or else the
+            //! ones last chosen.
+            DJV_APP_API void detectCuts(const nlohmann::json& = nlohmann::json());
 
             //! Get whether the setup dialog should be hidden. The setup
             //! dialog is hidden by the "-hideSetup" command line flag, by
@@ -180,10 +208,10 @@ namespace djv
             //! Open a file and separate audio file dialog.
             DJV_APP_API void openSeparateAudioDialog();
 
-            //! Open a playlist: the file list, not a timeline. A ".otio"
-            //! given to open() plays as a timeline in one tab; this expands
-            //! it into the file list instead. The file cannot say which is
-            //! meant, so the caller does.
+            //! Open a playlist: the file list, not a timeline. A playlist
+            //! DJV saved opens this way from open() too; any other ".otio"
+            //! given to open() plays as a timeline in one tab, and this
+            //! expands it into the file list instead.
             DJV_APP_API void openPlaylist(const ftk::Path&);
 
             //! Open a playlist dialog.
@@ -290,16 +318,17 @@ namespace djv
             //! file list and each within its in/out points, as one
             //! timeline in a new tab.
             DJV_APP_API void playFilesAsSequence();
+            //! Write a still of the current frame, as the viewport shows it,
+            //! into the Export tool's directory in its image format, named
+            //! after the file and the time (models::getStillFileName()).
+            //! Returns the path written; throws when it cannot.
+            DJV_APP_API std::string exportStill();
 
             //! Observe the timeline player.
             DJV_APP_API std::shared_ptr<ftk::IObservable<std::shared_ptr<tl::Player> > > observePlayer() const;
 
             //! Get the tool widget factory.
             DJV_APP_API const std::shared_ptr<ToolWidgetFactory>& getToolWidgetFactory() const;
-
-            //! APFX: the viewer guides (mask and safe areas).
-            DJV_APP_API std::shared_ptr<ftk::IObservable<ui::Guides> > observeGuides() const;
-            DJV_APP_API void setGuides(const ui::Guides&);
 
             //! APFX: get the tags model.
             DJV_APP_API const std::shared_ptr<TagsModel>& getTagsModel() const;
@@ -356,6 +385,10 @@ namespace djv
             void _exportMovieCommand(const nlohmann::json&);
             void _saveSettings();
             void _closeFailed();
+            void _secondaryWindowOpen(bool);
+            void _secondaryWindowRestore();
+            void _secondaryWindowCreate(int screen, const ftk::Size2I&, bool fullScreen);
+            void _secondaryMonitorUpdate();
             void _filesUpdate(const std::vector<std::shared_ptr<models::FilesModelItem> >&);
             void _activeUpdate(const std::vector<std::shared_ptr<models::FilesModelItem> >&);
             // The timeline for a file in the list, opened the first time
@@ -401,6 +434,14 @@ namespace djv
             //! Where the previous run's log was moved to; see ftk::App.
             std::filesystem::path _previousLogPath() const;
             //! What the session amounted to, written to the log as it ends.
+            void _openDialog(const std::filesystem::path&, bool builtIn);
+            //! On a tablet a timeline or review refers to media, and a
+            //! frame to the rest of its sequence, that the system has not
+            //! granted: the file's folder is asked for first, and the
+            //! continuation runs after, or at once where nothing is needed.
+            void _withMediaFolder(
+                const std::vector<ftk::Path>&,
+                const std::function<void(void)>&);
             void _logSessionSummary();
             void _importReviewTimeline(const std::filesystem::path&);
             void _exportReviewMarkers(const std::filesystem::path&);
@@ -411,6 +452,7 @@ namespace djv
             void _deleteAutosave();
             void _recoverAutosave();
             void _markModified();
+            void _timeMapUpdate(const std::shared_ptr<tl::Player>&);
             void _updateWindowTitle();
             void _markersUpdate();
             void _timelineMarkersUpdate();

@@ -1,0 +1,60 @@
+diff --git a/lib/tlRender/Timeline/CPUColor.cpp b/lib/tlRender/Timeline/CPUColor.cpp
+index 6f2b4b9..909644a 100644
+--- a/lib/tlRender/Timeline/CPUColor.cpp
++++ b/lib/tlRender/Timeline/CPUColor.cpp
+@@ -18,11 +18,7 @@ namespace tl
+ 
+         float levelsChannel(float value, const DisplayColorValues& v)
+         {
+-            float tmp = (value - v.levelsInLow) / v.levelsInHigh;
+-            if (tmp >= 0.F)
+-            {
+-                tmp = std::pow(tmp, v.levelsGamma);
+-            }
++            const float tmp = (value - v.levelsInLow) / v.levelsInHigh;
+             return tmp * v.levelsOutHigh + v.levelsOutLow;
+         }
+ 
+@@ -192,6 +188,14 @@ namespace tl
+         for (size_t i = 0; i < count; ++i)
+         {
+             float* c = rgba + i * 4;
++            // APFX: the gamma after the view, as the viewer gamma of Nuke is.
++            if (v.levelsEnabled)
++            {
++                for (int j = 0; j < 3; ++j)
++                {
++                    c[j] = sign(c[j]) * std::pow(std::fabs(c[j]), v.levelsGamma);
++                }
++            }
+             if (p.window && p.displayP3)
+             {
+                 displayP3ToSRGB(c);
+diff --git a/lib/tlRender/Timeline/ColorShaders.cpp b/lib/tlRender/Timeline/ColorShaders.cpp
+index ea108da..f3ad174 100644
+--- a/lib/tlRender/Timeline/ColorShaders.cpp
++++ b/lib/tlRender/Timeline/ColorShaders.cpp
+@@ -317,7 +317,7 @@ namespace tl
+             "            outColor,\n"
+             "            " + u + "levelsInLow,\n"
+             "            " + u + "levelsInHigh,\n"
+-            "            " + u + "levelsGamma,\n"
++            "            1.0,\n"
+             "            " + u + "levelsOutLow,\n"
+             "            " + u + "levelsOutHigh);\n"
+             "    }\n"
+@@ -337,6 +337,14 @@ namespace tl
+                 out += "    " + call + "\n";
+             }
+         }
++        // APFX: the gamma after the view, as the viewer gamma of Nuke is.
++        out +=
++            "    if (" + u + "levelsEnabled != 0)\n"
++            "    {\n"
++            "        outColor.rgb = sign(outColor.rgb) *\n"
++            "            pow(abs(outColor.rgb), vec3(" + u + "levelsGamma));\n"
++            "    }\n"
++            "\n";
+         if (inputs.displayP3)
+         {
+             out +=

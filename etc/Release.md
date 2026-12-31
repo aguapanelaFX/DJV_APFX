@@ -88,6 +88,10 @@ tlRender.
 - [ ] Regenerate the screenshots (`etc/Screenshots/build_screenshots.py`) so
       they show the release. The assets carry no version text, so this can be
       done before or after tagging.
+- [ ] The VFX Reference Platform table (`docs/install.html`) against
+      vfxplatform.com and the versions in tlRender's
+      `etc/SuperBuild/cmake/Modules/Build*.cmake`: a new platform year is
+      final each August, and a dependency bump changes DJV's column.
 - [ ] The Pages deploy runs on a push to main touching `docs/**`.
 - [ ] The docs describe the release rather than main: Pages serves whatever
       was last pushed, so anyone on an older version reads about features
@@ -134,6 +138,13 @@ tlRender.
       machine as well (Properties > Digital Signatures on the installer,
       and on `djv.exe` once installed). A push that is not a tag is built
       unsigned. See "Signing (Windows)" below.
+- [ ] **Start the installed program and the unzipped archive on a Windows
+      11 machine with Smart App Control on** (Windows Security > App &
+      browser control > Smart App Control). It refuses to load any unsigned
+      DLL from a download, and the program fails with "Bad Image"
+      (0xc0e90002); with it off, unsigned DLLs load without a word. 3.7.6
+      went out with its FFmpeg DLLs unsigned and was tested only with it
+      off; 3.7.7 fixed it.
 - [ ] To build a package here all the same: `package-macos.sh` and
       `package-win.bat` take the source directory and build type, and
       choose the config themselves. The Intel Mac package is a second run
@@ -264,3 +275,11 @@ Pushing a version tag builds that repository's wheels and publishes them
   install names and in the packaging: check them against
   `libavutil/version.h` and its siblings at the new tag. In this tree they
   are in `BuildFFmpeg.cmake` and `cmake/Modules/Package.cmake`.
+- Between releases, tlRender's and DJV's wheel builds on main are expected
+  to fail as soon as main uses something feather-tk or tlRender added since
+  their last release: a wheel builds against the pinned release from PyPI,
+  not the submodule, while the CI workflow builds against main. After
+  0.28.0, every tlRender wheel build on main failed on
+  `ftk::ImageInfo::depth`, new in feather-tk after 0.20.0; the pins move
+  with the next release and its tag builds. A failure there is worth
+  reading all the same, since a real one looks the same from outside.

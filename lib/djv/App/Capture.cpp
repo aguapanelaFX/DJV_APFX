@@ -10,6 +10,7 @@
 #include <djv/Models/CommandsModel.h>
 #include <djv/Models/FilesModel.h>
 #include <djv/Models/MarkersModel.h>
+#include <djv/Models/TimeUnitsModel.h>
 #include <djv/Models/ToolsModel.h>
 #include <djv/Models/ColorModel.h>
 #include <djv/Models/SettingsModel.h>
@@ -35,6 +36,10 @@ namespace djv
         struct Capture::Private
         {
             std::weak_ptr<App> app;
+            //! Where a shot that exports writes: a directory of its own,
+            //! emptied when the shot starts, so that a file from the run
+            //! before does not stop it to ask about overwriting.
+            std::filesystem::path exportDir;
         };
 
         void Capture::_init(
@@ -46,6 +51,7 @@ namespace djv
         {
             ftk::Capture::_init(context, app, manifest, shotId, outputDir);
             _p->app = app;
+            _p->exportDir = outputDir / (shotId + "-export");
         }
 
         Capture::Capture() :
@@ -155,9 +161,18 @@ namespace djv
             if (step.contains("tool"))
             {
                 const std::string toolStr = step.at("tool").get<std::string>();
+                // Every section, once there is a tool to ask for them:
+                // { "tool": "View", "expand": true }.
+                if (step.contains("expand") && step.at("expand").is_boolean())
+                {
+                    if (step.at("expand").get<bool>())
+                    {
+                        _addLateStep({ { "expandTool", toolStr } });
+                    }
+                }
                 // Pre-seed the tool's bellows-open settings so it expands the
                 // requested sections when it loads (IToolWidget::_loadSettings).
-                if (step.contains("expand"))
+                else if (step.contains("expand"))
                 {
                     const std::string key =
                         ftk::Format("/{0}/Bellows").arg(toolStr);
@@ -207,6 +222,21 @@ namespace djv
                     ftk::Format("Tools/{0}").arg(toolStr),
                     { { "value", true } });
             }
+            else if (step.contains("expandTool"))
+            {
+                // Deferred: see the tool verb above.
+                if (auto mainWindow = app->getMainWindow())
+                {
+                    if (auto tool = mainWindow->getToolWidget(
+                        step.at("expandTool").get<std::string>()))
+                    {
+                        for (const auto& section : tool->getSections())
+                        {
+                            tool->openSection(section);
+                        }
+                    }
+                }
+            }
             else if (step.contains("scrollTool"))
             {
                 // Deferred: scroll the active tool to a section (see the tool
@@ -240,10 +270,17 @@ namespace djv
                 // what the action does beyond the command, such as the
                 // dialog it asks with, e.g.
                 //   { "action": "Color/Reset" }
+                // As a menu item or its shortcut does: the callback, then a
+                // checkable action toggled from the state it shows.
                 const std::string name = step.at("action").get<std::string>();
                 if (auto action = app->getMainWindow()->getAction(name))
                 {
                     action->doCallback();
+                    if (action->isCheckable())
+                    {
+                        action->setChecked(!action->isChecked());
+                        action->doCheckedCallback(action->isChecked());
+                    }
                 }
                 else
                 {
@@ -253,14 +290,39 @@ namespace djv
                         ftk::LogType::Error);
                 }
             }
+            else if (step.contains("export"))
+            {
+                // Change export settings by their settings keys, e.g.
+                // { "export": { "SeqExt": ".png" } }. A shot that exports
+                // has to name a format every build writes: a minimal one
+                // has PNG and OpenEXR, not the TIFF the tabs start with.
+                auto settingsModel = app->getSettingsModel();
+                nlohmann::json json;
+                models::to_json(json, settingsModel->getExport());
+                json.merge_patch(step.at("export"));
+                // Onto the settings there are, which keep the file names
+                // the JSON leaves out.
+                models::ExportSettings exportSettings = settingsModel->getExport();
+                models::from_json(json, exportSettings);
+                settingsModel->setExport(exportSettings);
+            }
             else if (step.contains("exportDir"))
             {
                 // Set the export directory, e.g. { "exportDir": "/tmp" }. It is
                 // filled in with the home directory otherwise, which would put
                 // whoever built the documentation into the screenshot.
+                // "{output}" is a directory of the shot's own beside its
+                // screenshot, emptied first, for a shot that exports.
                 auto settingsModel = app->getSettingsModel();
                 auto exportSettings = settingsModel->getExport();
                 exportSettings.dir = step.at("exportDir").get<std::string>();
+                if ("{output}" == exportSettings.dir)
+                {
+                    std::error_code ec;
+                    std::filesystem::remove_all(_p->exportDir, ec);
+                    std::filesystem::create_directories(_p->exportDir, ec);
+                    exportSettings.dir = ftk::fromFileSystem(_p->exportDir);
+                }
                 settingsModel->setExport(exportSettings);
             }
             else if (step.contains("frame"))
@@ -339,6 +401,11 @@ namespace djv
                                 c[0].get<float>(),
                                 c[1].get<float>(),
                                 c[2].get<float>());
+                        }
+                        // The current file's, as when made by hand.
+                        if (marker.range.has_value())
+                        {
+                            marker.sourceId = app->getMarkersModel()->getSource();
                         }
                         markers.push_back(marker);
                     }
@@ -634,6 +701,25 @@ namespace djv
                             "unrecognized timeline thumbnailSize '" + s + "'");
                 }
                 settingsModel->setTimeline(settings);
+            }
+            else if (step.contains("timeUnits"))
+            {
+                // The time units, and whether they count from the start, as
+                // the clock button's menu sets them. e.g. { "timeUnits":
+                // { "units": "Frames", "startAtZero": true } }.
+                const auto& v = step.at("timeUnits");
+                auto timeUnitsModel = app->getTimeUnitsModel();
+                if (v.contains("units"))
+                {
+                    const std::string s = v.at("units").get<std::string>();
+                    tl::TimeUnits units = tl::TimeUnits::Timecode;
+                    if (tl::from_string(s, units))
+                        timeUnitsModel->setTimeUnits(units);
+                    else
+                        _note("unrecognized time units '" + s + "'");
+                }
+                if (v.contains("startAtZero"))
+                    timeUnitsModel->setStartAtZero(v.at("startAtZero").get<bool>());
             }
             else if (step.contains("ocio"))
             {

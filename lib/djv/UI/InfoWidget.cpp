@@ -2,6 +2,7 @@
 // Copyright Contributors to the DJV project.
 
 #include <djv/UI/InfoWidget.h>
+#include <djv/Models/Info.h>
 #include <djv/Models/SettingsKeys.h>
 
 #include <tlRender/Timeline/Player.h>
@@ -18,6 +19,8 @@
 #include <ftk/Core/Path.h>
 #include <ftk/Core/String.h>
 
+#include <chrono>
+
 namespace djv
 {
     namespace ui
@@ -28,6 +31,12 @@ namespace djv
 
             tl::IOInfo info;
             int videoLayer = 0;
+            //! The tags of the frame shown, and when the text was last
+            //! rebuilt for them.
+            ftk::ImageTags frameTags;
+            std::chrono::steady_clock::time_point frameTagsTime;
+            bool frameTagsPending = false;
+            std::vector<models::InfoItem> items;
             ftk::Path path;
             std::string search;
 
@@ -41,7 +50,103 @@ namespace djv
 
             std::shared_ptr<ftk::Observer<std::string> > mediaReferenceKeyObserver;
             std::shared_ptr<ftk::Observer<int> > videoLayerObserver;
+            std::shared_ptr<ftk::ListObserver<tl::VideoFrame> > currentVideoObserver;
+            std::shared_ptr<ftk::Observer<tl::Playback> > playbackObserver;
         };
+
+        namespace
+        {
+            //! The longest a value is shown at in the tool, in characters
+            //! and in lines. A Cryptomatte manifest or a framing decision
+            //! list can run to megabytes on one line. Copy gives the whole.
+            const size_t valueCharsMax = 300;
+            const size_t valueLinesMax = 20;
+
+            //! The text of each section: the values line up in one column
+            //! across the sections, so the tool and the copied text read as
+            //! one document (#37). Metadata joins the column while its keys
+            //! fit, and pads by itself when they do not: the keys are
+            //! foreign and can be very long, and a single camera tag should
+            //! not push every value to the right margin.
+            std::map<std::string, std::vector<std::string> > getText(
+                const std::vector<std::string>& sectionNames,
+                const std::vector<models::InfoItem>& items,
+                bool shorten)
+            {
+                typedef std::vector<std::pair<std::string, std::string> > Pairs;
+                std::map<std::string, Pairs> kept;
+                size_t sharedSize = 0;
+                for (const auto& item : items)
+                {
+                    kept[item.section].push_back({ item.name, item.value });
+                    if (item.section != "Metadata")
+                    {
+                        sharedSize = std::max(sharedSize, item.name.size() + 2);
+                    }
+                }
+                std::map<std::string, std::vector<std::string> > out;
+                for (const auto& name : sectionNames)
+                {
+                    size_t maxSize = sharedSize;
+                    if ("Metadata" == name)
+                    {
+                        size_t metadataSize = 0;
+                        for (const auto& i : kept[name])
+                        {
+                            metadataSize = std::max(metadataSize, i.first.size() + 2);
+                        }
+                        if (metadataSize > sharedSize)
+                        {
+                            maxSize = metadataSize;
+                        }
+                    }
+
+                    std::vector<std::string>& text = out[name];
+                    for (const auto& i : kept[name])
+                    {
+                        std::string first = i.first + ": ";
+                        first.resize(std::max(maxSize, first.size()), ' ');
+                        // A value can have newlines in it -- descriptions and
+                        // synopses do. The text edit takes one line per entry,
+                        // so give it one, with the rest lined up under the
+                        // first rather than running back to the margin and
+                        // over the following name.
+                        std::vector<std::string> lines = ftk::splitLines(i.second);
+                        if (shorten)
+                        {
+                            if (lines.size() > valueLinesMax)
+                            {
+                                const size_t more = lines.size() - valueLinesMax;
+                                lines.resize(valueLinesMax);
+                                lines.push_back(ftk::Format("... ({0} more lines)").arg(more));
+                            }
+                            for (auto& line : lines)
+                            {
+                                if (line.size() > valueCharsMax)
+                                {
+                                    const size_t size = line.size();
+                                    line.resize(valueCharsMax);
+                                    line += ftk::Format("... ({0} characters)").arg(size);
+                                }
+                            }
+                        }
+                        if (lines.empty())
+                        {
+                            text.emplace_back(first);
+                        }
+                        else
+                        {
+                            text.emplace_back(first + lines.front());
+                            for (size_t j = 1; j < lines.size(); ++j)
+                            {
+                                text.emplace_back(std::string(first.size(), ' ') + lines[j]);
+                            }
+                        }
+                    }
+                }
+                return out;
+            }
+        }
 
         void InfoWidget::_init(
             const std::shared_ptr<ftk::Context>& context,
@@ -71,7 +176,7 @@ namespace djv
             copyButton->setParent(hLayout);
             ftk::TextEditOptions textEditOptions;
             textEditOptions.fontInfo.name = ftk::getDefaultFont(ftk::FontType::Mono);
-            p.sectionNames = { "File", "Video", "Audio", "Metadata" };
+            p.sectionNames = models::getInfoSections();
             for (const auto& name : p.sectionNames)
             {
                 auto textEdit = ftk::TextEdit::create(context);
@@ -117,12 +222,15 @@ namespace djv
                     FTK_P();
                     auto context = getContext();
                     auto clipboardSystem = context->getSystem<ftk::ClipboardSystem>();
+                    // The whole of each value, which the tool shortens.
+                    const auto sections = getText(p.sectionNames, p.items, false);
                     std::vector<std::string> text;
                     for (const auto& name : p.sectionNames)
                     {
-                        const auto& lines = p.textEdits[name]->getText();
-                        if (lines.empty())
+                        const auto i = sections.find(name);
+                        if (i == sections.end() || i->second.empty())
                             continue;
+                        const auto& lines = i->second;
                         if (!text.empty())
                         {
                             text.push_back(std::string());
@@ -178,6 +286,10 @@ namespace djv
             p.path = value ? value->getPath() : ftk::Path();
             p.mediaReferenceKeyObserver.reset();
             p.videoLayerObserver.reset();
+            p.currentVideoObserver.reset();
+            p.playbackObserver.reset();
+            p.frameTags.clear();
+            p.frameTagsPending = false;
             if (value)
             {
                 // The information describes the media reference being
@@ -190,6 +302,9 @@ namespace djv
                     {
                         FTK_P();
                         p.info = p.player->getIOInfo();
+                        // Another file's frames are on the way.
+                        p.frameTags.clear();
+                        p.frameTagsPending = false;
                         _widgetUpdate();
                     });
 
@@ -203,6 +318,27 @@ namespace djv
                         p.videoLayer = layer;
                         _widgetUpdate();
                     });
+
+                // And on the frame: each frame of a sequence has tags of
+                // its own.
+                p.currentVideoObserver = ftk::ListObserver<tl::VideoFrame>::create(
+                    value->observeCurrentVideo(),
+                    [this](const std::vector<tl::VideoFrame>& value)
+                    {
+                        _frameTagsUpdate(models::getFrameTags(value));
+                    });
+                p.playbackObserver = ftk::Observer<tl::Playback>::create(
+                    value->observePlayback(),
+                    [this](tl::Playback value)
+                    {
+                        FTK_P();
+                        if (tl::Playback::Stop == value && p.frameTagsPending)
+                        {
+                            p.frameTagsPending = false;
+                            p.frameTagsTime = std::chrono::steady_clock::now();
+                            _widgetUpdate();
+                        }
+                    });
             }
             else
             {
@@ -212,237 +348,45 @@ namespace djv
             }
         }
 
-        namespace
+        void InfoWidget::_frameTagsUpdate(const ftk::ImageTags& value)
         {
-            typedef std::vector<std::pair<std::string, std::string> > Pairs;
-
-            std::string timecode(const OTIO_NS::RationalTime& value)
+            FTK_P();
+            if (value.empty() || value == p.frameTags)
+                return;
+            p.frameTags = value;
+            // While playing the tags can change every frame, a timecode
+            // does, and the text is not rebuilt that often: a few times a
+            // second, and once more when playback stops.
+            const auto now = std::chrono::steady_clock::now();
+            if (p.player &&
+                p.player->getPlayback() != tl::Playback::Stop &&
+                now - p.frameTagsTime < std::chrono::milliseconds(250))
             {
-                std::stringstream ss;
-                ss << value.to_timecode();
-                return ss.str();
+                p.frameTagsPending = true;
+                return;
             }
-
-            template<typename T>
-            std::string str(const T& value)
-            {
-                std::stringstream ss;
-                ss << value;
-                return ss.str();
-            }
-
-            //! Audio times are counted in samples, at a rate that is not a
-            //! timecode rate, so they are given in seconds.
-            std::string seconds(const OTIO_NS::RationalTime& value)
-            {
-                std::stringstream ss;
-                ss.precision(2);
-                ss << std::fixed << value.rescaled_to(1.0).value() << " seconds";
-                return ss.str();
-            }
-
-            std::string rate(double value)
-            {
-                std::stringstream ss;
-                ss.precision(1);
-                ss << std::fixed << value / 1000.0 << "kHz";
-                return ss.str();
-            }
-
-            //! Name and directory rather than one full path: the name is
-            //! what somebody scanning the tool wants first, and the two
-            //! compose the full path for sharing.
-            Pairs filePairs(const ftk::Path& path)
-            {
-                Pairs out;
-                if (path.isEmpty())
-                    return out;
-                out.push_back({ "Name", path.getFileName() });
-                out.push_back({ "Directory", path.getDir() });
-                if (path.isSeq())
-                {
-                    out.push_back({ "Frames", path.getFrameRange(true) });
-                }
-                return out;
-            }
-
-            //! The video the file holds, and the video it is decoded to. The
-            //! two are not always the same and the difference is the point:
-            //! what the rest of the application reports is the decoded one.
-            Pairs videoPairs(const tl::IOInfo& info, int videoLayer)
-            {
-                Pairs out;
-                if (info.video.empty())
-                    return out;
-                const ftk::ImageInfo& video = tl::getVideoInfo(info, videoLayer);
-                if (!info.videoSource.codec.empty())
-                {
-                    out.push_back({ "Codec", info.videoSource.codec });
-                }
-                if (!info.videoSource.pixelFormat.empty())
-                {
-                    out.push_back({ "Source Format", info.videoSource.pixelFormat });
-                }
-                out.push_back({ "Resolution",
-                    str(video.size.w) + " " + str(video.size.h) });
-                // The interleaved name: whether this renderer holds the
-                // channels in planes is not something the file said.
-                out.push_back({ "Pixel Type",
-                    str(ftk::getInterleavedType(video.type)) });
-                {
-                    std::stringstream ss;
-                    ss.precision(2);
-                    ss << std::fixed << video.pixelAspectRatio;
-                    out.push_back({ "Pixel Aspect Ratio", ss.str() });
-                }
-                out.push_back({ "Levels", str(video.videoLevels) });
-                if (info.videoTime.has_value())
-                {
-                    out.push_back({ "Start Time", timecode(info.videoTime->start_time()) });
-                    out.push_back({ "Duration", timecode(info.videoTime->duration()) });
-                    std::stringstream ss;
-                    ss.precision(2);
-                    ss << std::fixed << info.videoTime->start_time().rate() << " FPS";
-                    out.push_back({ "Speed", ss.str() });
-                }
-                return out;
-            }
-
-            Pairs audioPairs(const tl::IOInfo& info)
-            {
-                Pairs out;
-                if (!info.audio.isValid())
-                    return out;
-                const tl::AudioSourceInfo& source = info.audioSource;
-                if (!source.codec.empty())
-                {
-                    out.push_back({ "Codec", source.codec });
-                }
-                out.push_back({ "Channels", str(info.audio.channelCount) });
-                out.push_back({ "Type", str(info.audio.type) });
-                out.push_back({ "Sample Rate", rate(info.audio.sampleRate) });
-                // Only when the file is not what comes out of the reader,
-                // which is the case worth showing.
-                if (source.channelCount != 0 &&
-                    static_cast<int>(source.channelCount) != info.audio.channelCount)
-                {
-                    out.push_back({ "Source Channels",
-                        str(static_cast<int>(source.channelCount)) });
-                }
-                if (source.type != tl::AudioType::None &&
-                    source.type != info.audio.type)
-                {
-                    out.push_back({ "Source Type", str(source.type) });
-                }
-                if (source.sampleRate != 0 &&
-                    static_cast<int>(source.sampleRate) != info.audio.sampleRate)
-                {
-                    out.push_back({ "Source Sample Rate", rate(source.sampleRate) });
-                }
-                if (info.audioTime.has_value())
-                {
-                    out.push_back({ "Start Time", seconds(info.audioTime->start_time()) });
-                    out.push_back({ "Duration", seconds(info.audioTime->duration()) });
-                }
-                return out;
-            }
+            p.frameTagsTime = now;
+            p.frameTagsPending = false;
+            _widgetUpdate();
         }
 
         void InfoWidget::_widgetUpdate()
         {
             FTK_P();
-            const std::map<std::string, Pairs> sections =
-            {
-                { "File", filePairs(p.path) },
-                { "Video", videoPairs(p.info, p.videoLayer) },
-                { "Audio", audioPairs(p.info) },
-                { "Metadata", Pairs(p.info.tags.begin(), p.info.tags.end()) }
-            };
-            // The values line up in one column across the sections, so the
-            // tool and the copied text read as one document (#37). Metadata
-            // joins the column while its keys fit, and pads by itself when
-            // they do not: the keys are foreign and can be very long, and a
-            // single camera tag should not push every value to the right
-            // margin.
-            // Each word of the search stands on its own, and a row is kept
-            // when any of them is in its name or its value: "name duration"
-            // shows both rows (#316).
-            const std::vector<std::string> words = ftk::split(
-                p.search, { ' ', '\t' });
-            std::map<std::string, Pairs> kept;
-            size_t sharedSize = 0;
+            // The rows and the search are the models', shared with the
+            // iPad; the layout of the text is this widget's.
+            p.items = models::filterInfo(
+                models::getInfo(p.path, p.info, p.videoLayer, p.frameTags),
+                p.search);
+            const auto text = getText(p.sectionNames, p.items, true);
             for (const auto& name : p.sectionNames)
             {
-                for (const auto& tag : sections.at(name))
-                {
-                    bool match = words.empty();
-                    for (const auto& word : words)
-                    {
-                        if (ftk::contains(
-                                tag.first,
-                                word,
-                                ftk::CaseCompare::Insensitive) ||
-                            ftk::contains(
-                                tag.second,
-                                word,
-                                ftk::CaseCompare::Insensitive))
-                        {
-                            match = true;
-                            break;
-                        }
-                    }
-                    if (!match)
-                    {
-                        continue;
-                    }
-                    kept[name].push_back(tag);
-                    if (name != "Metadata")
-                    {
-                        sharedSize = std::max(sharedSize, tag.first.size() + 2);
-                    }
-                }
-            }
-            for (const auto& name : p.sectionNames)
-            {
-                size_t maxSize = sharedSize;
-                if ("Metadata" == name)
-                {
-                    size_t metadataSize = 0;
-                    for (const auto& i : kept[name])
-                    {
-                        metadataSize = std::max(metadataSize, i.first.size() + 2);
-                    }
-                    if (metadataSize > sharedSize)
-                    {
-                        maxSize = metadataSize;
-                    }
-                }
-
-                std::vector<std::string> text;
-                for (const auto& i : kept[name])
-                {
-                    std::string first = i.first + ": ";
-                    first.resize(maxSize, ' ');
-                    // A value can have newlines in it -- descriptions and
-                    // synopses do. The text edit takes one line per entry,
-                    // so give it one, with the rest lined up under the first
-                    // rather than running back to the margin and over the
-                    // following name.
-                    const std::vector<std::string> lines = ftk::splitLines(i.second);
-                    if (lines.empty())
-                    {
-                        text.emplace_back(first);
-                    }
-                    else
-                    {
-                        text.emplace_back(first + lines.front());
-                        for (size_t j = 1; j < lines.size(); ++j)
-                        {
-                            text.emplace_back(std::string(maxSize, ' ') + lines[j]);
-                        }
-                    }
-                }
-                p.textEdits[name]->setText(text);
+                const auto i = text.find(name);
+                const bool empty = i == text.end() || i->second.empty();
+                p.textEdits[name]->setText(!empty ? i->second : std::vector<std::string>());
+                // A section with nothing in it is not shown: only an
+                // OpenEXR file has a header, and a still has no audio.
+                p.bellows[name]->setVisible(!empty);
             }
         }
     }

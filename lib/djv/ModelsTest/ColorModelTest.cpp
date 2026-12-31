@@ -6,8 +6,13 @@
 #include <djv/ModelsTest/ModelsTestUtil.h>
 
 #include <djv/Models/ColorModel.h>
+#include <djv/Models/OCIOModel.h>
 
 #include <ftk/Core/Assert.h>
+#include <ftk/Core/Path.h>
+
+#include <filesystem>
+#include <fstream>
 
 namespace djv
 {
@@ -27,6 +32,93 @@ namespace djv
         {
             _resolve();
             _labels();
+            _lut();
+            _fitToConfig();
+            _ocioIndexes();
+            _defaults();
+        }
+
+        // Choosing a display by its index shows in the data: its index and
+        // the views it has. Only setOptions() had updated them.
+        void ColorModelTest::_ocioIndexes()
+        {
+#if defined(TLRENDER_OCIO)
+            auto model = models::OCIOModel::create(_context);
+            tl::OCIOOptions options = model->observeOptions()->get();
+            options.enabled = true;
+            model->setOptions(options);
+            const auto data = model->observeData()->get();
+            if (data.displays.size() > 2)
+            {
+                const size_t index = data.displayIndex != 1 ? 1 : 2;
+                model->setDisplayIndex(index);
+                const auto after = model->observeData()->get();
+                FTK_CHECK(index == after.displayIndex);
+                FTK_CHECK(after.displays[index] == model->observeOptions()->get().display);
+            }
+#endif // TLRENDER_OCIO
+        }
+
+        // Options that name what the configuration does not have -- saved
+        // with another configuration, or another version of it -- are fitted
+        // to it: the input becomes automatic, the display and the view its
+        // defaults, the look none.
+        void ColorModelTest::_fitToConfig()
+        {
+#if defined(TLRENDER_OCIO)
+            auto settings = createTestSettings(_context);
+            auto model = models::ColorModel::create(_context, settings);
+            tl::OCIOOptions options = model->getOCIOOptions();
+            options.enabled = true;
+            const std::string display = options.display;
+            const std::string view = options.view;
+            FTK_CHECK(!display.empty());
+            FTK_CHECK(!view.empty());
+
+            options.input = "No such color space";
+            options.look = "No such look";
+            model->setOCIOOptions(options);
+            FTK_CHECK(model->getOCIOOptions().input.empty());
+            FTK_CHECK(model->getOCIOOptions().look.empty());
+            FTK_CHECK(display == model->getOCIOOptions().display);
+            FTK_CHECK(view == model->getOCIOOptions().view);
+
+            options.input = std::string();
+            options.look = std::string();
+            options.view = "No such view";
+            model->setOCIOOptions(options);
+            FTK_CHECK(display == model->getOCIOOptions().display);
+            FTK_CHECK(view == model->getOCIOOptions().view);
+
+            options.display = "No such display";
+            model->setOCIOOptions(options);
+            FTK_CHECK(display == model->getOCIOOptions().display);
+            FTK_CHECK(view == model->getOCIOOptions().view);
+
+            // A role names a color space, and stays.
+            options.display = display;
+            options.view = view;
+            options.input = "scene_linear";
+            model->setOCIOOptions(options);
+            FTK_CHECK("scene_linear" == model->getOCIOOptions().input);
+#endif // TLRENDER_OCIO
+        }
+
+        void ColorModelTest::_defaults()
+        {
+            // OpenColorIO off by default unless the application turns it
+            // on, as DJV Studio does; the environment variable turns it on
+            // regardless, so the test stands aside when it is set.
+            if (!tl::hasOCIOEnvVar())
+            {
+                FTK_CHECK(!models::ColorModel::getDefaultOCIOOptions().enabled);
+                models::ColorModel::setDefaultOCIOEnabled(true);
+                const auto options = models::ColorModel::getDefaultOCIOOptions();
+                FTK_CHECK(options.enabled);
+                FTK_CHECK(tl::OCIOConfig::BuiltIn == options.config);
+                models::ColorModel::setDefaultOCIOEnabled(false);
+                FTK_CHECK(!models::ColorModel::getDefaultOCIOOptions().enabled);
+            }
         }
 
         // The resolution order against the built-in configuration, which
@@ -81,6 +173,18 @@ namespace djv
                 { { "Color Primaries", "bt709" },
                   { "Color Transfer", "iec61966-2-1" } }).empty());
 
+            // Display P3, as an iPhone's photo says it, is the
+            // configuration's P3, not its sRGB.
+            const std::string p3 = model->resolveInput(
+                "photo.heic",
+                { { "Color Primaries", "smpte432" },
+                  { "Color Transfer", "iec61966-2-1" } });
+            FTK_CHECK(!p3.empty());
+            FTK_CHECK(p3 != model->resolveInput(
+                "movie.mov",
+                { { "Color Primaries", "bt709" },
+                  { "Color Transfer", "iec61966-2-1" } }));
+
             // Primaries alone are not a declaration: what the transfer
             // would be is for the configuration's rules to say, not for
             // a guess here, so the file resolves as an untagged one.
@@ -106,6 +210,66 @@ namespace djv
                 "render.0001.exr",
                 { { "colorInteropID", "lin_rec709" } }).empty());
             FTK_CHECK(model->resolveInput("image.png").empty());
+#endif // TLRENDER_OCIO
+        }
+
+        // The LUTs beside the one in use, and stepping through them.
+        void ColorModelTest::_lut()
+        {
+            auto settings = createTestSettings(_context);
+            auto model = models::ColorModel::create(_context, settings);
+
+            // Nothing to step from.
+            model->stepLUT(1);
+            FTK_CHECK(tl::LUTOptions() == model->getLUTOptions());
+
+#if defined(TLRENDER_OCIO)
+            const std::filesystem::path dir = ftk::createTmpDir();
+            for (const std::string name : { "b.cube", "A.CUBE", "c.cc", "notes.txt", "d.exr" })
+            {
+                std::ofstream(dir / name).put(' ');
+            }
+            const auto file =
+                [&dir](const std::string& name)
+                {
+                    return ftk::fromFileSystem(dir / name);
+                };
+
+            // By name whatever the case, and only LUTs.
+            FTK_CHECK(
+                (std::vector<std::string>{ file("A.CUBE"), file("b.cube"), file("c.cc") }) ==
+                models::getLUTFiles(file("b.cube")));
+
+            // Written the way the name given is, so that it is found among
+            // them: on Windows with either slash.
+            const std::string slashes = ftk::fromFileSystem(dir) + "//";
+            FTK_CHECK(
+                (std::vector<std::string>{ slashes + "A.CUBE", slashes + "b.cube", slashes + "c.cc" }) ==
+                models::getLUTFiles(slashes + "b.cube"));
+
+            // One that is not there is in the list, so that it can be
+            // stepped away from; so is one whose directory is not.
+            FTK_CHECK(4 == models::getLUTFiles(file("gone.cube")).size());
+            const std::string gone = ftk::fromFileSystem(dir / "gone" / "a.cube");
+            FTK_CHECK(std::vector<std::string>{ gone } == models::getLUTFiles(gone));
+
+            // Around at the ends, turning the LUT on and leaving the rest
+            // of its options alone.
+            tl::LUTOptions options;
+            options.fileName = file("b.cube");
+            options.order = tl::LUTOrder::PreConfig;
+            options.direction = tl::LUTDirection::Inverse;
+            model->setLUTOptions(options);
+            model->stepLUT(1);
+            options.enabled = true;
+            options.fileName = file("c.cc");
+            FTK_CHECK(options == model->getLUTOptions());
+            model->stepLUT(1);
+            FTK_CHECK(file("A.CUBE") == model->getLUTOptions().fileName);
+            model->stepLUT(-1);
+            FTK_CHECK(file("c.cc") == model->getLUTOptions().fileName);
+
+            std::filesystem::remove_all(dir);
 #endif // TLRENDER_OCIO
         }
 
@@ -150,6 +314,13 @@ namespace djv
             FTK_CHECK(
                 "not_a_color_space (not in the configuration)" ==
                 model->observeResolvedInput()->get());
+
+            // Any file's, whichever is active: a timeline's current clip.
+            FTK_CHECK(
+                rec709 + " (file)" ==
+                model->resolveInputLabel(
+                    "clip.0001.exr", { { "colorInteropID", "lin_rec709" } }));
+            FTK_CHECK("Per clip" == model->resolveInputLabel("timeline.otio"));
 
             // A timeline has no input of its own; the label says why,
             // rather than being empty.

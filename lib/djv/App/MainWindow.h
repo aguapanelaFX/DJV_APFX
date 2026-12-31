@@ -13,6 +13,7 @@
 
 namespace ftk
 {
+    class Menu;
     class MenuBar;
 }
 
@@ -34,6 +35,7 @@ namespace djv
     namespace app
     {
         class App;
+        class IActions;
         class IToolWidget;
         class ReviewActions;
 
@@ -59,6 +61,13 @@ namespace djv
 
             //! Get the menu bar.
             DJV_APP_API const std::shared_ptr<ftk::MenuBar> getMenuBar() const;
+
+            //! Get the menus, with their titles, in the order the menu bar
+            //! has them.
+            DJV_APP_API std::vector<std::pair<std::string, std::shared_ptr<ftk::Menu> > > getMenus() const;
+
+            //! Get the action groups, in the menu bar's order.
+            DJV_APP_API std::vector<std::shared_ptr<IActions> > getActionGroups() const;
 
             //! Get the viewport.
             DJV_APP_API const std::shared_ptr<ui::Viewport>& getViewport() const;
@@ -116,6 +125,10 @@ namespace djv
                 bool overwrite,
                 const std::function<void(bool)>&);
 
+            //! Make the window's graphics context current, for the exports,
+            //! which render off the screen in it.
+            DJV_APP_API void makeCurrent();
+
             //! Save the window settings.
             DJV_APP_API void saveSettings();
 
@@ -131,7 +144,6 @@ namespace djv
             DJV_APP_API void showTour();
 
             //! Show the about dialog.
-
             DJV_APP_API void showAboutDialog();
 
             //! Show the system information dialog.
@@ -145,7 +157,6 @@ namespace djv
             DJV_APP_API void dropEvent(ftk::DragDropEvent&) override;
 
         private:
-            void _settingsUpdate(const models::MouseSettings&);
             void _settingsUpdate(const models::TimelineSettings&);
             void _timelinePreviewUpdate(const std::optional<OTIO_NS::RationalTime>&);
             void _timelinePreviewOpen(const OTIO_NS::RationalTime&);

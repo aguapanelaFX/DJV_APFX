@@ -5,6 +5,7 @@
 
 #include <djv/Models/Review.h>
 
+#include <tlRender/Timeline/OTIOCompat.h>
 #include <tlRender/Timeline/OTIOVersion.h>
 #include <tlRender/UI/ItemOptions.h>
 
@@ -16,6 +17,9 @@
 
 #include <ftk/Core/Assert.h>
 #include <ftk/Core/Format.h>
+#include <ftk/Core/Path.h>
+
+#include <filesystem>
 
 namespace djv
 {
@@ -34,12 +38,35 @@ namespace djv
         void ReviewTest::run()
         {
             _version();
+            _kinds();
             _roundTrip();
             _unreadableSection();
             _unknownSpace();
             _unknownKeys();
             _courtesyRead();
             _otioMarkers();
+            _jump();
+        }
+
+        void ReviewTest::_jump()
+        {
+            // Nowhere to go without frames.
+            FTK_CHECK(!models::getReviewJump({}, 5, true).has_value());
+
+            // The next after, the previous before, and around the ends.
+            const std::vector<int> frames = { 10, 20, 30 };
+            FTK_CHECK(20 == models::getReviewJump(frames, 10, true));
+            FTK_CHECK(20 == models::getReviewJump(frames, 15, true));
+            FTK_CHECK(10 == models::getReviewJump(frames, 30, true));
+            FTK_CHECK(10 == models::getReviewJump(frames, 40, true));
+            FTK_CHECK(10 == models::getReviewJump(frames, 20, false));
+            FTK_CHECK(20 == models::getReviewJump(frames, 25, false));
+            FTK_CHECK(30 == models::getReviewJump(frames, 10, false));
+            FTK_CHECK(30 == models::getReviewJump(frames, 0, false));
+
+            // One frame: always it.
+            FTK_CHECK(7 == models::getReviewJump({ 7 }, 7, true));
+            FTK_CHECK(7 == models::getReviewJump({ 7 }, 7, false));
         }
 
         void ReviewTest::_version()
@@ -51,6 +78,113 @@ namespace djv
             // a best-effort read followed by a save would write the loss back
             // over the author's own file.
             FTK_CHECK(!models::reviewVersionSupported(models::reviewVersion + 1));
+
+            // The markers and drawings are written at their frames' own
+            // times, and the document says so. Where those are the
+            // timeline's it reads as it always did, and keeps its version;
+            // where they are not, a reader that takes them for the
+            // timeline's would put them on other frames, so it is version 3.
+            models::Review review;
+            FTK_CHECK(models::ReviewTimes::Media == review.times);
+            models::ReviewMarker marker;
+            marker.id = "m";
+            marker.range = OTIO_NS::TimeRange(
+                OTIO_NS::RationalTime(923.0, 24.0),
+                OTIO_NS::RationalTime(1.0, 24.0));
+            review.markers.push_back(marker);
+            FTK_CHECK(1 == models::reviewVersionFor(review));
+            review.timesMapped = true;
+            FTK_CHECK(3 == models::reviewVersionFor(review));
+            {
+                const nlohmann::json json = review;
+                FTK_CHECK(3 == json.at("djvReview").get<int>());
+                FTK_CHECK("media" == json.at("times").get<std::string>());
+                const auto out = json.get<models::Review>();
+                FTK_CHECK(models::ReviewTimes::Media == out.times);
+                FTK_CHECK(out.timesMapped);
+                FTK_CHECK(3 == models::reviewVersionFor(out));
+            }
+            // Nothing with a time: nothing to put on another frame.
+            review.markers[0].range.reset();
+            FTK_CHECK(1 == models::reviewVersionFor(review));
+            // A document that does not say is from before there was a
+            // choice: the timeline's times.
+            {
+                nlohmann::json json = review;
+                json.erase("times");
+                const auto out = json.get<models::Review>();
+                FTK_CHECK(models::ReviewTimes::Timeline == out.times);
+                FTK_CHECK(!out.timesMapped);
+            }
+        }
+
+        void ReviewTest::_kinds()
+        {
+            // A document of freehand ink alone is written as version 1, for
+            // the readers that know nothing else; a shape or text makes it
+            // version 2, which they refuse rather than draw as ink.
+            models::Review review;
+            models::ReviewAnnotation annotation;
+            annotation.id = "a0";
+            annotation.sourceId = "s0";
+            annotation.time = OTIO_NS::RationalTime(48.0, 24.0);
+            models::ReviewStroke ink;
+            ink.points = { ftk::V2F(1.F, 2.F), ftk::V2F(3.F, 4.F) };
+            annotation.strokes.push_back(ink);
+            review.annotations.push_back(annotation);
+            FTK_CHECK(1 == models::reviewVersionFor(review));
+            {
+                const nlohmann::json json = review;
+                FTK_CHECK(1 == json.at("djvReview").get<int>());
+                FTK_CHECK(!json.at("annotations")[0].at("strokes")[0].contains("kind"));
+            }
+
+            models::ReviewStroke arrow;
+            arrow.kind = models::ReviewStrokeKind::Arrow;
+            arrow.points = { ftk::V2F(10.F, 10.F), ftk::V2F(90.F, 50.F) };
+            models::ReviewStroke text;
+            text.kind = models::ReviewStrokeKind::Text;
+            text.text = "Brighter";
+            text.textSize = 32.F;
+            text.points = { ftk::V2F(20.F, 20.F) };
+            review.annotations[0].strokes.push_back(arrow);
+            review.annotations[0].strokes.push_back(text);
+            FTK_CHECK(2 == models::reviewVersionFor(review));
+
+            const nlohmann::json json = review;
+            FTK_CHECK(2 == json.at("djvReview").get<int>());
+            const auto out = json.get<models::Review>();
+            FTK_CHECK(2 == out.version);
+            FTK_CHECK(1 == out.annotations.size());
+            FTK_CHECK(3 == out.annotations[0].strokes.size());
+            FTK_CHECK(ink == out.annotations[0].strokes[0]);
+            FTK_CHECK(arrow == out.annotations[0].strokes[1]);
+            FTK_CHECK(text == out.annotations[0].strokes[2]);
+            // Text with no background writes no key for it, as before.
+            FTK_CHECK(!json.at("annotations")[0].at("strokes")[2].contains("textBackground"));
+
+            // A background is written only where it is on, read back, and
+            // changes nothing about the document's version: a reader that
+            // does not know it draws the text alone.
+            {
+                models::Review withBackground = review;
+                withBackground.annotations[0].strokes[2].textBackground = true;
+                FTK_CHECK(2 == models::reviewVersionFor(withBackground));
+                const nlohmann::json json2 = withBackground;
+                FTK_CHECK(json2.at("annotations")[0].at("strokes")[2].at("textBackground").get<bool>());
+                const auto out2 = json2.get<models::Review>();
+                FTK_CHECK(out2.annotations[0].strokes[2].textBackground);
+                FTK_CHECK(!out2.annotations[0].strokes[1].textBackground);
+            }
+
+            // A kind this version does not know keeps the annotation verbatim
+            // rather than drawing it as something else.
+            nlohmann::json foreign = json;
+            foreign["annotations"][0]["strokes"][1]["kind"] = "Hologram";
+            const auto kept = foreign.get<models::Review>();
+            FTK_CHECK(kept.annotations.empty());
+            FTK_CHECK(kept.unreadItems.contains("annotations"));
+            FTK_CHECK(1 == kept.unreadItems.at("annotations").size());
         }
 
         void ReviewTest::_roundTrip()
@@ -345,6 +479,43 @@ namespace djv
             FTK_CHECK(5.0 == out2[2].range->start_time().value());
             FTK_CHECK(!out2[2].id.empty());
             FTK_CHECK(out2[2].author.empty());
+
+#if TLRENDER_OTIO_MARKER_COLOR
+            // Through a file, which is written in the format of the latest
+            // OpenTimelineIO release: a color with no name of its own comes
+            // back exactly, beside the marker's own metadata.
+            {
+                std::vector<models::ReviewMarker> markers2 = markers;
+                markers2[0].color = ftk::Color4F(.4F, .7F, 1.F, 1.F);
+                OTIO_NS::SerializableObject::Retainer<OTIO_NS::Timeline> timeline2(
+                    new OTIO_NS::Timeline);
+                models::reviewMarkersToTimeline(markers2, timeline2);
+                const std::filesystem::path path =
+                    std::filesystem::temp_directory_path() / "ReviewTest_markers.otio";
+                OTIO_NS::ErrorStatus errorStatus;
+                FTK_CHECK(tl::toOTIOJSONFile(
+                    timeline2.value,
+                    ftk::fromFileSystem(path),
+                    &errorStatus));
+                OTIO_NS::SerializableObject::Retainer<OTIO_NS::Timeline> read(
+                    dynamic_cast<OTIO_NS::Timeline*>(
+                        OTIO_NS::Timeline::from_json_file(
+                            ftk::fromFileSystem(path),
+                            &errorStatus)));
+                std::filesystem::remove(path);
+                FTK_CHECK(read);
+                if (read)
+                {
+                    const auto out3 = models::reviewMarkersFromTimeline(read);
+                    FTK_CHECK(2 == out3.size());
+                    if (2 == out3.size())
+                    {
+                        FTK_CHECK(markers2[0] == out3[0]);
+                        FTK_CHECK(markers2[1].color == out3[1].color);
+                    }
+                }
+            }
+#endif // TLRENDER_OTIO_MARKER_COLOR
         }
     }
 }

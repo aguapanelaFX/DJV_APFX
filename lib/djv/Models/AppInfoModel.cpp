@@ -107,7 +107,7 @@ namespace djv
                 "ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE\n"
                 "LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR\n"
                 "CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF\n"
-                "SUBSTITUE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS\n"
+                "SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS\n"
                 "INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN\n"
                 "CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)\n"
                 "ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE\n"
@@ -139,12 +139,14 @@ namespace djv
             const std::filesystem::path dir =
                 ftk::toFileSystem(searchPath);
             // The install trees the packages make: bin/ beside share/ on
-            // Linux, bin/ beside docs/ in the Windows package, and the
-            // "Resources" of a macOS bundle.
+            // Linux, bin/ beside docs/ in the Windows package, the
+            // "Resources" of a macOS bundle, and beside the executable in
+            // an iOS application, whose bundle is flat.
             for (const auto& relative : {
                 "../share/djv/docs",
                 "../docs",
-                "../Resources/docs" })
+                "../Resources/docs",
+                "docs" })
             {
                 std::error_code ec;
                 const std::filesystem::path docs =
@@ -206,7 +208,7 @@ namespace djv
 
         std::string AppInfoModel::getStudioURL() const
         {
-            return "https://grizzlypeak3d.com/djv-studio";
+            return "https://grizzlypeak3d.com/djv-studio/";
         }
     }
 }

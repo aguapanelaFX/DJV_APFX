@@ -5,10 +5,10 @@
 
 #include <djv/UI/Export.h>
 #include <djv/Models/Export.h>
-#include <djv/Models/OCIOModel.h>
+
+#include <tlRender/Timeline/ColorOptions.h>
 
 #include <ftk/UI/IContainer.h>
-#include <ftk/UI/IWidget.h>
 
 namespace ftk
 {
@@ -21,32 +21,70 @@ namespace djv
     namespace models
     {
         class ColorModel;
+        class OCIOModel;
         class ViewportModel;
     }
 
     namespace ui
     {
-        class DJV_UI_API_TYPE OCIOWidget : public ftk::IContainer
+        // The sections of the Color tool, each what one thing is: the
+        // configuration, and then, in the order of the picture's path, the
+        // media's input, its look, the adjustments made for viewing it, and
+        // the display. The OpenColorIO model given is kept the same as the
+        // color model's options by the tool.
+
+        //! The OpenColorIO configuration.
+        class DJV_UI_API_TYPE OCIOConfigWidget : public ftk::IContainer
         {
-            FTK_NON_COPYABLE(OCIOWidget);
+            FTK_NON_COPYABLE(OCIOConfigWidget);
+
+        protected:
+            void _init(
+                const std::shared_ptr<ftk::Context>&,
+                const std::shared_ptr<models::OCIOModel>&,
+                const std::shared_ptr<IWidget>& parent);
+
+            OCIOConfigWidget();
+
+        public:
+            DJV_UI_API virtual ~OCIOConfigWidget();
+
+            DJV_UI_API static std::shared_ptr<OCIOConfigWidget> create(
+                const std::shared_ptr<ftk::Context>&,
+                const std::shared_ptr<models::OCIOModel>&,
+                const std::shared_ptr<IWidget>& parent = nullptr);
+
+            //! Get the check box that turns OpenColorIO on and off, which
+            //! the Color tool puts in the section's title.
+            DJV_UI_API std::shared_ptr<ftk::CheckBox> getEnabledCheckBox() const;
+
+        private:
+            FTK_PRIVATE();
+        };
+
+        //! The input color space, and the ones assigned to file name
+        //! extensions.
+        class DJV_UI_API_TYPE ColorInputWidget : public ftk::IContainer
+        {
+            FTK_NON_COPYABLE(ColorInputWidget);
 
         protected:
             void _init(
                 const std::shared_ptr<ftk::Context>&,
                 const std::shared_ptr<models::ColorModel>&,
+                const std::shared_ptr<models::OCIOModel>&,
                 const std::shared_ptr<IWidget>& parent);
 
-            OCIOWidget();
+            ColorInputWidget();
 
         public:
-            DJV_UI_API virtual ~OCIOWidget();
+            DJV_UI_API virtual ~ColorInputWidget();
 
-            DJV_UI_API static std::shared_ptr<OCIOWidget> create(
+            DJV_UI_API static std::shared_ptr<ColorInputWidget> create(
                 const std::shared_ptr<ftk::Context>&,
                 const std::shared_ptr<models::ColorModel>&,
+                const std::shared_ptr<models::OCIOModel>&,
                 const std::shared_ptr<IWidget>& parent = nullptr);
-
-            DJV_UI_API std::shared_ptr<ftk::CheckBox> getEnabledCheckBox() const;
 
         private:
             void _extUpdate();
@@ -55,6 +93,9 @@ namespace djv
             FTK_PRIVATE();
         };
 
+        //! The LUT, in a row: whether it is on, which one, of those in its
+        //! directory, and a menu of the rest. The arrow keys go through
+        //! them with the picture following.
         class DJV_UI_API_TYPE LUTWidget : public ftk::IContainer
         {
             FTK_NON_COPYABLE(LUTWidget);
@@ -75,41 +116,48 @@ namespace djv
                 const std::shared_ptr<models::ColorModel>&,
                 const std::shared_ptr<IWidget>& parent = nullptr);
 
-            DJV_UI_API std::shared_ptr<ftk::CheckBox> getEnabledCheckBox() const;
-
         private:
+            void _showMenu();
+
             FTK_PRIVATE();
         };
 
-        class DJV_UI_API_TYPE ColorWidget : public ftk::IContainer
+        //! The look: a LUT, or with OpenColorIO on, one of the
+        //! configuration's looks.
+        class DJV_UI_API_TYPE LookWidget : public ftk::IContainer
         {
-            FTK_NON_COPYABLE(ColorWidget);
+            FTK_NON_COPYABLE(LookWidget);
 
         protected:
             void _init(
                 const std::shared_ptr<ftk::Context>&,
-                const std::shared_ptr<models::ViewportModel>&,
+                const std::shared_ptr<models::ColorModel>&,
+                const std::shared_ptr<models::OCIOModel>&,
                 const std::shared_ptr<IWidget>& parent);
 
-            ColorWidget();
+            LookWidget();
 
         public:
-            DJV_UI_API virtual ~ColorWidget();
+            DJV_UI_API virtual ~LookWidget();
 
-            DJV_UI_API static std::shared_ptr<ColorWidget> create(
+            DJV_UI_API static std::shared_ptr<LookWidget> create(
                 const std::shared_ptr<ftk::Context>&,
-                const std::shared_ptr<models::ViewportModel>&,
+                const std::shared_ptr<models::ColorModel>&,
+                const std::shared_ptr<models::OCIOModel>&,
                 const std::shared_ptr<IWidget>& parent = nullptr);
 
-            DJV_UI_API std::shared_ptr<ftk::CheckBox> getEnabledCheckBox() const;
-
         private:
+            void _widgetUpdate();
+            void _showAddMenu();
+
             FTK_PRIVATE();
         };
 
-        class DJV_UI_API_TYPE LevelsWidget : public ftk::IContainer
+        //! The adjustments, added one at a time and shown in the order they
+        //! are applied. The ones that were added are kept in the settings.
+        class DJV_UI_API_TYPE AdjustWidget : public ftk::IContainer
         {
-            FTK_NON_COPYABLE(LevelsWidget);
+            FTK_NON_COPYABLE(AdjustWidget);
 
         protected:
             void _init(
@@ -118,18 +166,49 @@ namespace djv
                 const std::shared_ptr<models::ViewportModel>&,
                 const std::shared_ptr<IWidget>& parent);
 
-            LevelsWidget();
+            AdjustWidget();
 
         public:
-            DJV_UI_API virtual ~LevelsWidget();
+            DJV_UI_API virtual ~AdjustWidget();
 
-            DJV_UI_API static std::shared_ptr<LevelsWidget> create(
+            DJV_UI_API static std::shared_ptr<AdjustWidget> create(
                 const std::shared_ptr<ftk::Context>&,
                 const std::shared_ptr<ftk::Settings>&,
                 const std::shared_ptr<models::ViewportModel>&,
                 const std::shared_ptr<IWidget>& parent = nullptr);
 
-            DJV_UI_API std::shared_ptr<ftk::CheckBox> getEnabledCheckBox() const;
+        private:
+            void _rowsUpdate();
+            void _save();
+            void _showRowMenu(size_t);
+            void _showAddMenu();
+
+            FTK_PRIVATE();
+        };
+
+        //! The viewport's display and view, and the display's calibration
+        //! LUT.
+        class DJV_UI_API_TYPE ColorDisplayWidget : public ftk::IContainer
+        {
+            FTK_NON_COPYABLE(ColorDisplayWidget);
+
+        protected:
+            void _init(
+                const std::shared_ptr<ftk::Context>&,
+                const std::shared_ptr<models::ColorModel>&,
+                const std::shared_ptr<models::OCIOModel>&,
+                const std::shared_ptr<IWidget>& parent);
+
+            ColorDisplayWidget();
+
+        public:
+            DJV_UI_API virtual ~ColorDisplayWidget();
+
+            DJV_UI_API static std::shared_ptr<ColorDisplayWidget> create(
+                const std::shared_ptr<ftk::Context>&,
+                const std::shared_ptr<models::ColorModel>&,
+                const std::shared_ptr<models::OCIOModel>&,
+                const std::shared_ptr<IWidget>& parent = nullptr);
 
         private:
             FTK_PRIVATE();

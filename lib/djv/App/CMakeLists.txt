@@ -1,10 +1,12 @@
 set(HEADERS
     App.h
+    CrashLog.h
     AudioActions.h
     AudioMenu.h
     AudioTool.h
     BottomToolBar.h
     Benchmark.h
+    RandomInput.h
     Capture.h
     ColorActions.h
     ColorMenu.h
@@ -15,9 +17,13 @@ set(HEADERS
     ColorToolBar.h
     CompareToolBar.h
     DiagTool.h
+    DetectCuts.h
+    DisplaysTool.h
+    ExportIndicator.h
     ExportTool.h
     FileActions.h
     FileMenu.h
+    RecentLabels.h
     FileToolBar.h
     FilesTool.h
     FrameActions.h
@@ -35,11 +41,14 @@ set(HEADERS
     ReviewActions.h
     ReviewMenu.h
     ReviewTool.h
+    ScopesTool.h
     SecondaryWindow.h
     SettingsTool.h
     StatusBar.h
     SegmentsBar.h
     SysLogTool.h
+    TagsActions.h
+    TagsMenu.h
     TagsModel.h
     TagsTool.h
     TabBar.h
@@ -62,6 +71,7 @@ set(HEADERS_PRIVATE
 
 set(SOURCE
     App.cpp
+    CrashLog.cpp
     AppFiles.cpp
     AppModels.cpp
     AppReview.cpp
@@ -70,6 +80,7 @@ set(SOURCE
     AudioTool.cpp
     BottomToolBar.cpp
     Benchmark.cpp
+    RandomInput.cpp
     Capture.cpp
     ColorActions.cpp
     ColorMenu.cpp
@@ -80,9 +91,13 @@ set(SOURCE
     ColorToolBar.cpp
     CompareToolBar.cpp
     DiagTool.cpp
+    DetectCuts.cpp
+    DisplaysTool.cpp
+    ExportIndicator.cpp
     ExportTool.cpp
     FileActions.cpp
     FileMenu.cpp
+    RecentLabels.cpp
     FileToolBar.cpp
     FilesTool.cpp
     FrameActions.cpp
@@ -100,12 +115,15 @@ set(SOURCE
     ReviewActions.cpp
     ReviewMenu.cpp
     ReviewTool.cpp
+    ScopesTool.cpp
     SecondaryWindow.cpp
     SettingsTool.cpp
     ShellAssociations.cpp
     StatusBar.cpp
     SegmentsBar.cpp
     SysLogTool.cpp
+    TagsActions.cpp
+    TagsMenu.cpp
     TagsModel.cpp
     TagsTool.cpp
     TabBar.cpp
@@ -139,14 +157,14 @@ set_target_properties(djvApp PROPERTIES PUBLIC_HEADER "${HEADERS}")
 install(
     TARGETS djvApp
     EXPORT djvAppTargets
-    ARCHIVE DESTINATION lib COMPONENT dev
-    LIBRARY DESTINATION lib
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT dev
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     RUNTIME DESTINATION bin
     PUBLIC_HEADER DESTINATION include/djv/App COMPONENT dev)
 install(
     EXPORT djvAppTargets
     FILE djvAppTargets.cmake
-    DESTINATION "lib/cmake/djv"
+    DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/djv"
     NAMESPACE djv::
     COMPONENT dev)
 

@@ -4,12 +4,16 @@
 #pragma once
 
 #include <djv/App/App.h>
+#include <djv/App/DetectCuts.h>
 
 #include <djv/Models/AnnotationsModel.h>
+#include <djv/Models/ExportQueue.h>
 #include <djv/Models/SettingsKeys.h>
 #include <djv/Models/AppInfoModel.h>
 #include <djv/Models/AudioModel.h>
 #include <djv/Models/ColorModel.h>
+#include <djv/Models/ColorTabsModel.h>
+#include <djv/Models/DisplaysModel.h>
 #include <djv/Models/DrawModel.h>
 #include <djv/Models/FilesModel.h>
 #include <djv/Models/Playlist.h>
@@ -42,6 +46,7 @@ namespace djv
     namespace ui
     {
         class ColorResetDialog;
+        class DetectCutsDialog;
         class RecentFilesDialog;
         class SeparateAudioDialog;
     }
@@ -98,14 +103,27 @@ namespace djv
             std::shared_ptr<ftk::CmdLineFlag> version;
             std::shared_ptr<ftk::CmdLineFlag> sysInfo;
             std::shared_ptr<ftk::CmdLineFlag> listCommands;
+            std::shared_ptr<ftk::CmdLineFlag> actionsJSON;
             std::shared_ptr<ftk::CmdLineListOption<std::string> > command;
             std::shared_ptr<ftk::CmdLineOption<int> > debugLoop;
             std::shared_ptr<ftk::CmdLineOption<double> > benchmark;
+            std::shared_ptr<ftk::CmdLineOption<double> > randomInput;
+            std::shared_ptr<ftk::CmdLineOption<int> > randomInputSeed;
         };
+
+        class Benchmark;
+        class RandomInput;
 
         struct App::Private
         {
             CmdLine cmdLine;
+            //! Held here rather than on run()'s stack: on iOS the system
+            //! owns the loop and run() returns at once, and a benchmark
+            //! that lived on its stack ended with its timer before a frame
+            //! was drawn.
+            std::shared_ptr<Benchmark> benchmark;
+            std::shared_ptr<RandomInput> randomInput;
+            std::shared_ptr<DetectCuts> detectCuts;
 
             std::shared_ptr<models::AppInfoModel> appInfoModel;
             std::shared_ptr<models::SettingsModel> settingsModel;
@@ -126,6 +144,13 @@ namespace djv
             std::vector<std::string> reviewUnreadSections;
             nlohmann::json reviewUnreadItems;
             bool reviewModified = false;
+            //! While the markers and drawings are given their places for
+            //! another timeline: the same ones, so no change to the review.
+            bool timeMapUpdating = false;
+            //! A review was opened whose markers and drawings are at the
+            //! timeline's times, as they were written before DJV 3.9: put
+            //! right when its file is playing and says where its frames are.
+            bool reviewTimelineTimes = false;
             //! What the session summary reports at exit.
             size_t filesOpened = 0;
             size_t droppedFrames = 0;
@@ -138,7 +163,11 @@ namespace djv
             //! since the files were last announced.
             bool filesChanged = false;
             std::shared_ptr<ftk::Observable<std::shared_ptr<tl::Player> > > player;
+            //! A reload is under way; see _reload().
+            bool reloading = false;
             std::shared_ptr<models::ColorModel> colorModel;
+            std::shared_ptr<models::DisplaysModel> displaysModel;
+            std::shared_ptr<models::ColorTabsModel> colorTabsModel;
             std::shared_ptr<ui::ColorResetDialog> colorResetDialog;
             std::shared_ptr<ui::RecentFilesDialog> recentFilesDialog;
             std::shared_ptr<ftk::ListObserver<ftk::Path> > recentFilesDialogObserver;
@@ -149,16 +178,17 @@ namespace djv
             std::shared_ptr<models::CommandsModel> commandsModel;
             std::shared_ptr<models::MarkersModel> markersModel;
             std::shared_ptr<models::AnnotationsModel> annotationsModel;
+            std::shared_ptr<models::ExportQueue> exportQueue;
             std::shared_ptr<models::DrawModel> drawModel;
             std::shared_ptr<ftk::ObservableList<int> > reviewMarkers;
 
             std::shared_ptr<ftk::Observable<bool> > secondaryWindowActive;
             std::shared_ptr<ToolWidgetFactory> toolWidgetFactory;
             std::shared_ptr<TagsModel> tagsModel;
-            std::shared_ptr<ftk::Observable<ui::Guides> > guides;
             std::shared_ptr<MainWindow> mainWindow;
             std::shared_ptr<SecondaryWindow> secondaryWindow;
             std::shared_ptr<ui::SeparateAudioDialog> separateAudioDialog;
+            std::shared_ptr<ui::DetectCutsDialog> detectCutsDialog;
 
             //! What marks the review modified. Everything the document holds
             //! and a person would call a change to it: the files, what is
@@ -190,6 +220,9 @@ namespace djv
             std::shared_ptr<ftk::ListObserver<models::ReviewMarker> > markersObserver;
             std::shared_ptr<ftk::ListObserver<models::ReviewAnnotation> > annotationsObserver;
             std::shared_ptr<ftk::ListObserver<std::string> > drawToolsObserver;
+            std::shared_ptr<ftk::Observer<models::ReviewSettings> > reviewSettingsObserver;
+            std::shared_ptr<ftk::Observer<bool> > drawEnabledToolObserver;
+            std::shared_ptr<ftk::Observer<models::MouseSettings> > mouseToolDrawObserver;
 
             std::shared_ptr<ftk::Observer<tl::PlayerCacheOptions> > cacheObserver;
             std::shared_ptr<ftk::Observer<models::AudioSettings> > audioSettingsObserver;
@@ -206,16 +239,32 @@ namespace djv
             std::shared_ptr<ftk::Observer<tl::CompareTime> > compareTimeObserver;
             std::shared_ptr<ftk::Observer<std::pair<ftk::V2I, double> > > viewPosZoomObserver;
             std::shared_ptr<ftk::Observer<bool> > viewFramedObserver;
+            std::shared_ptr<ftk::ListObserver<ftk::MonitorInfo> > monitorsObserver;
+            std::shared_ptr<ftk::Observer<models::SecondaryDisplay> > secondaryDisplayObserver;
+            //! The monitor the secondary window was last put on, empty for a
+            //! window; nothing while there is no secondary window.
+            std::optional<std::string> secondaryMonitorApplied;
             std::shared_ptr<ftk::Observer<tl::AudioDeviceID> > audioDeviceObserver;
             std::shared_ptr<ftk::Observer<float> > volumeObserver;
             std::shared_ptr<ftk::Observer<bool> > muteObserver;
             std::shared_ptr<ftk::Observer<int> > channelObserver;
             std::shared_ptr<ftk::Observer<double> > syncOffsetObserver;
             std::shared_ptr<ftk::Observer<models::StyleSettings> > styleSettingsObserver;
+            std::shared_ptr<ftk::Observer<bool> > suspendedObserver;
             std::shared_ptr<ftk::Observer<models::MiscSettings> > miscSettingsObserver;
 
             std::shared_ptr<ftk::Timer> debugTimer;
             int debugInput = 0;
+            // Set while the command line's inputs are opened, so that its
+            // directory options read those folders and not ones opened
+            // later.
+            bool openingInputs = false;
+            struct OpeningInputs
+            {
+                explicit OpeningInputs(bool& value) : value(value) { value = true; }
+                ~OpeningInputs() { value = false; }
+                bool& value;
+            };
 #if defined(__GLIBC__)
             std::shared_ptr<ftk::Timer> trimTimer;
 #endif // __GLIBC__

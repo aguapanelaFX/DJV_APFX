@@ -2,15 +2,18 @@
 // Copyright Contributors to the DJV project.
 
 #include <djv/App/AppPrivate.h>
+#include <djv/App/TagsModel.h>
 #include <djv/App/MainWindow.h>
 #include <djv/Models/ColorModel.h>
 #include <djv/UI/Viewport.h>
 #include <djv/Models/AudioModel.h>
+#include <djv/Models/ExportRender.h>
 #include <djv/Models/FilesModel.h>
 #include <opentimelineio/externalReference.h>
 #include <djv/Models/Review.h>
 #include <djv/Models/TimeUnitsModel.h>
 
+#include <djv/UI/FolderAccess.h>
 #include <djv/UI/SeparateAudioDialog.h>
 #include <djv/Models/Parse.h>
 #include <djv/Models/Playlist.h>
@@ -24,13 +27,24 @@
 #include <tlRender/IO/Plugin.h>
 #include <tlRender/IO/System.h>
 
+#include <ftk/GL/Util.h>
 #include <ftk/GL/Window.h>
+#if defined(FTK_GPU)
+#include <ftk/GPU/System.h>
+#include <ftk/GPU/Texture.h>
+#endif // FTK_GPU
 #include <ftk/UI/Settings.h>
 #include <ftk/Core/CmdLine.h>
 #include <ftk/Core/Format.h>
 #include <ftk/Core/OS.h>
+#include <ftk/Core/String.h>
+
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif // __APPLE__
 #include <ftk/Core/Timer.h>
 
+#include <algorithm>
 #include <ctime>
 #include <ftk/Core/Path.h>
 
@@ -53,6 +67,11 @@ namespace djv
     {
         void App::openDialog()
         {
+            _openDialog(std::filesystem::path(), false);
+        }
+
+        void App::_openDialog(const std::filesystem::path& path, bool builtIn)
+        {
             FTK_P();
 
             // More than one at a time: opening a shot and the two versions
@@ -60,6 +79,8 @@ namespace djv
             // each arrives as its own file the way it would have alone.
             ftk::FileBrowserOpenOptions options;
             options.multiple = true;
+            options.path = path;
+            options.builtIn = builtIn;
             auto fileBrowserSystem = _context->getSystem<ftk::FileBrowserSystem>();
             fileBrowserSystem->open(
                 p.mainWindow,
@@ -70,9 +91,58 @@ namespace djv
                     // that file rather than the sequence it belongs to.
                     const bool gatherSeq =
                         fileBrowserSystem->getModel()->getOptions().dirList.seq;
-                    open(value, ftk::Path(), std::optional<ftk::RangeI64>(), gatherSeq);
+                    _withMediaFolder(
+                        value,
+                        [this, value, gatherSeq]
+                        {
+                            open(value, ftk::Path(), std::optional<ftk::RangeI64>(), gatherSeq);
+                        });
                 },
                 options);
+        }
+
+        void App::_withMediaFolder(
+            const std::vector<ftk::Path>& paths,
+            const std::function<void(void)>& next)
+        {
+            FTK_P();
+            // A timeline or review refers to its media by path, and a
+            // frame's name says it has a sequence around it: on a tablet
+            // those need the folder's grant, which the first such file
+            // is asked for; see ui::requestFolderAccess().
+            const std::vector<std::string> seqExts =
+                tl::getExts(_context, static_cast<int>(tl::FileType::Seq));
+            for (const auto& path : paths)
+            {
+                const std::string ext = ftk::toLower(path.getExt());
+                const bool media = ".otio" == ext || models::reviewExtension() == ext;
+                const bool seq = !path.getNum().empty() && path.testExt(seqExts);
+                if (!media && !seq)
+                {
+                    continue;
+                }
+                const std::filesystem::path file = ftk::toFileSystem(path.get());
+                if (ui::hasFolderAccess(file))
+                {
+                    continue;
+                }
+                ui::requestFolderAccess(
+                    _context,
+                    p.mainWindow,
+                    file,
+                    media ?
+                        "{0} has external media references\n"
+                        "which need additional permission to open.\n"
+                        "\n"
+                        "Pick the folder containing the media?" :
+                        "{0} looks like a frame of an image sequence,\n"
+                        "which needs additional permission to open.\n"
+                        "\n"
+                        "Pick the folder containing the sequence?",
+                    next);
+                return;
+            }
+            next();
         }
 
         void App::openPlaylist(const ftk::Path& path)
@@ -86,8 +156,10 @@ namespace djv
                     report);
 
                 models::playlistApply(playlist, p.filesModel);
+                // In the recent playlists rather than the recent files,
+                // which open a ".otio" DJV did not save as a timeline in one
+                // tab: this one opens the way it was opened (#979).
                 p.recentPlaylistsModel->addRecent(path);
-                p.recentFilesModel->addRecent(path);
                 p.recentDirsModel->addRecent(ftk::Path(path.getDir()));
 
                 if (!report.empty())
@@ -121,7 +193,12 @@ namespace djv
                 p.mainWindow,
                 [this](const ftk::Path& value)
                 {
-                    openPlaylist(value);
+                    _withMediaFolder(
+                        { value },
+                        [this, value]
+                        {
+                            openPlaylist(value);
+                        });
                 },
                 options);
         }
@@ -140,6 +217,10 @@ namespace djv
             {
                 if (auto player = p.player->get())
                 {
+                    if (p.tagsModel)
+                    {
+                        p.tagsModel->setLoop(false);
+                    }
                     p.activeFiles.front()->speed = player->getSpeed();
                     p.activeFiles.front()->currentTime = player->getCurrentTime();
                     p.activeFiles.front()->inOutRange = player->getInOutRange();
@@ -182,12 +263,39 @@ namespace djv
             options.fileName = "playlist.otio";
             options.extensions.push_back(".otio");
             options.extensionsLabel = "Playlists";
+            // On a tablet the file is written to a temporary place and
+            // moved by the picker: the place it was written to, which the
+            // save recorded as a recent playlist, comes out of the list
+            // once the picker has moved or discarded it, and the
+            // destination goes in.
+            auto written = std::make_shared<ftk::Path>();
+            options.saved =
+                [this, written](const ftk::Path& value)
+                {
+                    FTK_P();
+                    std::vector<ftk::Path> recent = p.recentPlaylistsModel->getRecent();
+                    recent.erase(
+                        std::remove(recent.begin(), recent.end(), *written),
+                        recent.end());
+                    p.recentPlaylistsModel->setRecent(recent);
+                    if (!value.isEmpty())
+                    {
+                        p.recentPlaylistsModel->addRecent(value);
+                    }
+                };
             auto fileBrowserSystem = _context->getSystem<ftk::FileBrowserSystem>();
             fileBrowserSystem->open(
                 p.mainWindow,
-                [this](const ftk::Path& value)
+                [this, written](const ftk::Path& value)
                 {
                     savePlaylist(value);
+                    // As recorded by the save, with the extension it adds.
+                    std::string fileName = value.getFileName(true);
+                    if (".otio" != ftk::toLower(value.getExt()))
+                    {
+                        fileName += ".otio";
+                    }
+                    *written = ftk::Path(fileName);
                 },
                 options);
         }
@@ -200,8 +308,13 @@ namespace djv
             p.separateAudioDialog->setCallback(
                 [this](const ftk::Path& value, const ftk::Path& audio)
                 {
-                    open(value, audio);
                     _p->separateAudioDialog->close();
+                    _withMediaFolder(
+                        { value },
+                        [this, value, audio]
+                        {
+                            open(value, audio);
+                        });
                 });
             p.separateAudioDialog->setCloseCallback(
                 [this]
@@ -220,13 +333,14 @@ namespace djv
             ftk::DirListOptions dirListOptions;
             dirListOptions.seqExts = tl::getExts(_context, static_cast<int>(tl::FileType::Seq));
             dirListOptions.seqMaxDigits = p.settingsModel->getImageSeq().maxDigits;
-            // The command line said how directories are read; that holds
-            // for the whole session, dialogs included.
-            if (p.cmdLine.dirFilter->found())
+            // The command line's directory options are for the folders it
+            // names; one opened later, from a dialog or dropped, is read as
+            // it is.
+            if (p.openingInputs && p.cmdLine.dirFilter->found())
             {
                 dirListOptions.filter = p.cmdLine.dirFilter->getValue();
             }
-            if (p.cmdLine.dirDepth->found())
+            if (p.openingInputs && p.cmdLine.dirDepth->found())
             {
                 dirListOptions.depth = std::max(1, p.cmdLine.dirDepth->getValue());
             }
@@ -273,6 +387,10 @@ namespace djv
                         static_cast<double>(inputFrames->min()),
                         p.settingsModel->getImageSeq().io.defaultSpeed);
                 }
+                item->framesListed =
+                    dirListOptions.seq &&
+                    !frames.has_value() &&
+                    i.isSeq();
                 first = false;
                 item->audioPath = audioPath;
                 items.push_back(item);
@@ -348,6 +466,11 @@ namespace djv
                 openReview(*review);
                 return;
             }
+            if (models::isPlaylist(path.get()))
+            {
+                openPlaylist(path);
+                return;
+            }
             // Added together rather than one at a time: each add makes its
             // file the current one, so a directory would be opened file by
             // file on the way to the last of them.
@@ -372,6 +495,15 @@ namespace djv
             std::optional<ftk::RangeI64> itemFrames = frames;
             for (const auto& path : paths)
             {
+                // A playlist DJV saved opens into the file list, in its
+                // place among the others (#986).
+                if (models::isPlaylist(path.get()))
+                {
+                    p.filesModel->add(items);
+                    items.clear();
+                    openPlaylist(path);
+                    continue;
+                }
                 const auto i = _openItems(path, audioPath, itemFrames, gatherSeq);
                 // The range describes one sequence, so it belongs to the
                 // first file named rather than to each of them.
@@ -392,13 +524,35 @@ namespace djv
                 closeAllFiles();
                 return;
             }
-            if (index >= 0)
+            // Its markers and drawings go with it: they are about its
+            // frames. Where that would lose work that is not saved, ask
+            // first, the way closing the review does.
+            const auto& files = p.filesModel->getFiles();
+            const auto item = index >= 0 && index < static_cast<int>(files.size()) ?
+                files[index] :
+                p.filesModel->getA();
+            const std::string id = item ? item->id : std::string();
+            auto close = [this, index, id]
+                {
+                    FTK_P();
+                    p.markersModel->removeSource(id);
+                    p.annotationsModel->removeSource(id);
+                    if (index >= 0)
+                    {
+                        p.filesModel->close(index);
+                    }
+                    else
+                    {
+                        p.filesModel->close();
+                    }
+                };
+            if (p.markersModel->hasSource(id) || p.annotationsModel->hasSource(id))
             {
-                p.filesModel->close(index);
+                confirmClose(close);
             }
             else
             {
-                p.filesModel->close();
+                close();
             }
         }
 
@@ -512,7 +666,10 @@ namespace djv
             if (!a)
                 return;
             const ftk::Path& path = a->path;
-            const std::string dirBase = path.getDir() + path.getBase();
+            // The digits at the end of a movie's name are its version, not a
+            // frame number: "shot_v001.mov".
+            const std::string dirBase = path.getDir() + path.getBase() +
+                (path.isSeq() ? std::string() : path.getNum());
             const VersionToken token = findVersion(dirBase);
             auto hint = [this](const std::string& text)
             {
@@ -567,7 +724,7 @@ namespace djv
                 }
                 else
                 {
-                    const std::string file = newDirBase + path.getNum() + path.getExt();
+                    const std::string file = newDirBase + path.getExt();
                     if (std::filesystem::is_regular_file(ftk::toFileSystem(file), ec))
                     {
                         found = file;
@@ -595,6 +752,14 @@ namespace djv
                     p.colorModel->setFileColorSpace(newKey, i->second);
                 }
 
+                // So do its tags, if the new version has none; saved with a
+                // newer version, not with an older one being looked at.
+                if (p.tagsModel)
+                {
+                    p.tagsModel->setLoop(false);
+                    p.tagsModel->carryTo(paths.front(), step > 0);
+                }
+
                 a->path = paths.front();
                 a->timeRange.reset();
                 a->framesStated = false;
@@ -617,6 +782,10 @@ namespace djv
             {
                 if (auto player = p.player->get())
                 {
+                    if (p.tagsModel)
+                    {
+                        p.tagsModel->setLoop(false);
+                    }
                     p.activeFiles.front()->speed = player->getSpeed();
                     p.activeFiles.front()->currentTime = player->getCurrentTime();
                     p.activeFiles.front()->inOutRange = player->getInOutRange();
@@ -668,9 +837,72 @@ namespace djv
             _reload(false);
         }
 
+        std::string App::exportStill()
+        {
+            FTK_P();
+            auto player = p.player->get();
+            if (!player)
+            {
+                throw std::runtime_error("No file to write a still of");
+            }
+            // The directory checked first, as the Export tool does: an empty
+            // one is an error rather than a write to wherever the
+            // application happens to be running.
+            const auto& settings = p.settingsModel->getExport();
+            if (settings.dir.empty())
+            {
+                throw std::runtime_error("No export directory");
+            }
+            if (!std::filesystem::is_directory(ftk::toFileSystem(settings.dir)))
+            {
+                throw std::runtime_error(
+                    ftk::Format("Directory not found: \"{0}\"").arg(settings.dir).str());
+            }
+            std::vector<std::string> sourceIds;
+            for (const auto& item : p.filesModel->getActive())
+            {
+                sourceIds.push_back(item->id);
+            }
+            const ftk::Path path(
+                settings.dir,
+                models::getStillFileName(
+                    player->getPath(),
+                    models::getStillTimeLabel(
+                        player->getCurrentTime(),
+                        player->getTimeRange(),
+                        p.timeUnitsModel->getTimeUnits(),
+                        p.timeUnitsModel->getLabel(player->getCurrentTime())),
+                    settings.imageExt));
+            models::writeStill(
+                _context,
+                player,
+                p.viewportModel,
+                p.colorModel,
+                p.filesModel,
+                p.annotationsModel,
+                sourceIds,
+                settings.burnAnnotations,
+                path);
+            _context->log(
+                "djv::app::App",
+                ftk::Format("Export Still: wrote \"{0}\"").arg(path.get()));
+            return path.get();
+        }
+
         void App::_reload(bool restructured)
         {
             FTK_P();
+            // One at a time: each reload opens the files again -- readers,
+            // decoders, thumbnails for every clip -- before the ones it
+            // replaces are gone, and a button held down on a tablet piled
+            // them up until the system took the application for its
+            // memory. Pressed again while the last one is still opening,
+            // nothing happens; the flag clears when the player arrives.
+            if (p.reloading)
+            {
+                return;
+            }
+            p.reloading = true;
             const auto activeFiles = p.activeFiles;
             const auto files = p.files;
             for (const auto& i : activeFiles)
@@ -778,7 +1010,10 @@ namespace djv
                     {
                         path = ftk::expandSeq(path, pathOptions);
                     }
-                    open(path);
+                    {
+                        Private::OpeningInputs opening(p.openingInputs);
+                        open(path);
+                    }
                     tl::CompareOptions options;
                     if (p.cmdLine.compare->found())
                     {
@@ -824,7 +1059,10 @@ namespace djv
                 // gets read, so opening them one at a time would read
                 // every one of them on the way to the last.
                 const size_t filesBefore = p.filesModel->getFiles().size();
-                open(paths, ftk::Path(audioFileName), frameRange);
+                {
+                    Private::OpeningInputs opening(p.openingInputs);
+                    open(paths, ftk::Path(audioFileName), frameRange);
+                }
                 if (p.cmdLine.mediaReference->found())
                 {
                     // Set on each file rather than on the player, so that it
@@ -856,7 +1094,10 @@ namespace djv
                     {
                         player->setSpeed(p.cmdLine.speed->getValue());
                     }
-                    const double speed = player->getSpeed();
+                    // The times given are the file's own, at its rate rather
+                    // than the speed it is played at: frame 100 is the same
+                    // frame at any speed.
+                    const double rate = player->getTimeRange().duration().rate();
                     const tl::TimeUnits timeUnits = p.timeUnitsModel->getTimeUnits();
 
                     if (p.cmdLine.inPoint->found())
@@ -865,7 +1106,7 @@ namespace djv
                             models::parseTime(
                                 "in point",
                                 p.cmdLine.inPoint->getValue(),
-                                speed,
+                                rate,
                                 timeUnits),
                             player->getInOutRange().end_time_inclusive());
                         player->setInOutRange(inOutRange);
@@ -878,7 +1119,7 @@ namespace djv
                             models::parseTime(
                                 "out point",
                                 p.cmdLine.outPoint->getValue(),
-                                speed,
+                                rate,
                                 timeUnits));
                         player->setInOutRange(inOutRange);
                         player->seek(inOutRange.start_time());
@@ -888,7 +1129,7 @@ namespace djv
                         player->seek(models::parseTime(
                             "seek time",
                             p.cmdLine.seek->getValue(),
-                            speed,
+                            rate,
                             timeUnits));
                     }
                     if (p.cmdLine.loop->found())
@@ -946,6 +1187,40 @@ namespace djv
             _closeFailedLater();
         }
 
+        namespace
+        {
+            //! Refuse a picture larger than the GPU can draw. A timeline is
+            //! opened whatever its clips are: one that cannot be drawn is
+            //! black, and the others are shown.
+            void checkSize(const ftk::Path& path, const tl::IOInfo& info)
+            {
+                const std::string ext = ftk::toLower(path.getExt());
+                if (".otio" == ext || ".otioz" == ext)
+                {
+                    return;
+                }
+#if defined(FTK_GPU)
+                const int max = ftk::gpu::isEnabled() ?
+                    ftk::gpu::getMaxTextureSize() :
+                    ftk::gl::getMaxTextureSize();
+#else // FTK_GPU
+                const int max = ftk::gl::getMaxTextureSize();
+#endif // FTK_GPU
+                for (const auto& video : info.video)
+                {
+                    if (std::max(video.size.w, video.size.h) > max)
+                    {
+                        throw std::runtime_error(ftk::Format(
+                            "{0}x{1} is larger than the GPU can display ({2}): \"{3}\"").
+                            arg(video.size.w).
+                            arg(video.size.h).
+                            arg(max).
+                            arg(path.get()));
+                    }
+                }
+            }
+        }
+
         std::shared_ptr<tl::Timeline> App::_getTimeline(size_t index)
         {
             FTK_P();
@@ -978,7 +1253,7 @@ namespace djv
                 // that were there when it was opened, and findSeq() is what
                 // goes and looks.
                 ftk::Path path = item->path;
-                if (!item->framesStated && path.isSeq())
+                if (!item->framesStated && !item->framesListed && path.isSeq())
                 {
                     const auto seq = ftk::findSeq(path, options.pathOptions);
                     if (!seq.empty())
@@ -989,11 +1264,13 @@ namespace djv
                         path.setSeq(seq);
                     }
                 }
+                item->framesListed = false;
                 auto timeline = tl::Timeline::create(
                     _context,
                     path,
                     item->audioPath,
                     options);
+                checkSize(item->path, timeline->getIOInfo());
                 p.timelines[index] = timeline;
 
                 // What the file turned out to be, which is worth more than
@@ -1228,6 +1505,10 @@ namespace djv
             {
                 if (auto player = p.player->get())
                 {
+                    if (p.tagsModel)
+                    {
+                        p.tagsModel->setLoop(false);
+                    }
                     p.activeFiles.front()->speed = player->getSpeed();
                     p.activeFiles.front()->currentTime = player->getCurrentTime();
                     p.activeFiles.front()->inOutRange = player->getInOutRange();
@@ -1255,6 +1536,15 @@ namespace djv
                                 playerOptions.cache = p.settingsModel->getCache();
                                 playerOptions.audioBufferFrameCount =
                                     p.settingsModel->getAudio().bufferFrameCount;
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+                                // A second of cache before the clock runs,
+                                // at the start and after a seek: the picture
+                                // moves when it does, rather than standing
+                                // while the playhead runs ahead of a reader
+                                // that cannot keep up. Running, such a
+                                // reader drops frames instead.
+                                playerOptions.preroll = 1.F;
+#endif // TARGET_OS_IPHONE
                                 player = tl::Player::create(_context, timeline, playerOptions);
                             }
                             catch (const std::exception& e)
@@ -1267,6 +1557,12 @@ namespace djv
             }
             if (player)
             {
+                player->setPlayEveryFrame(
+                    p.settingsModel->getPlayback().playEveryFrame);
+                // What is for playing alone, the size pictures are decoded
+                // at, is the player's and not the timeline's: an export
+                // and a thumbnail read the timeline at its own size.
+                player->setIOOptions(p.settingsModel->getPlayerIOOptions());
                 const double speed = activeFiles.front()->speed;
                 if (speed >= 0.0)
                 {
@@ -1330,7 +1626,17 @@ namespace djv
                 dropFrame = i != tags.end() && tl::isDropFrame(i->second);
             }
             p.timeUnitsModel->setDropFrame(dropFrame);
+            // And where its times count from, for showing them from zero.
+            p.timeUnitsModel->setStart(player ?
+                std::optional<OTIO_NS::RationalTime>(player->getTimeRange().start_time()) :
+                std::nullopt);
+            // And where its frames are, for the markers and the drawings.
+            _timeMapUpdate(player);
+            // The drawings marked on the timeline are those of the files
+            // showing.
+            _markersUpdate();
             p.player->setIfChanged(player);
+            p.reloading = false;
 
             // A file that is not being shown keeps its timeline, so coming
             // back to it does not open it again, but not its readers: each

@@ -151,6 +151,8 @@ namespace djv
                 const std::shared_ptr<models::ViewportModel>&,
                 const std::shared_ptr<IWidget>& parent = nullptr);
 
+            //! Get the check box that turns the outline on and off, which the
+            //! View tool puts in the section's title.
             DJV_UI_API std::shared_ptr<ftk::CheckBox> getEnabledCheckBox() const;
 
         private:
@@ -178,6 +180,8 @@ namespace djv
                 const std::shared_ptr<models::ViewportModel>&,
                 const std::shared_ptr<IWidget>& parent = nullptr);
 
+            //! Get the check box that turns the grid on and off, which the View
+            //! tool puts in the section's title.
             DJV_UI_API std::shared_ptr<ftk::CheckBox> getEnabledCheckBox() const;
 
         private:
@@ -205,6 +209,95 @@ namespace djv
                 const std::shared_ptr<models::ViewportModel>&,
                 const std::shared_ptr<IWidget>& parent = nullptr);
 
+            //! Get the check box that turns the center marker on and off, which
+            //! the View tool puts in the section's title.
+            DJV_UI_API std::shared_ptr<ftk::CheckBox> getEnabledCheckBox() const;
+
+        private:
+            FTK_PRIVATE();
+        };
+
+        //! View frame guide widget: the frame of another aspect ratio, masked.
+        class DJV_UI_API_TYPE ViewFrameGuideWidget : public ftk::IContainer
+        {
+            FTK_NON_COPYABLE(ViewFrameGuideWidget);
+
+        protected:
+            void _init(
+                const std::shared_ptr<ftk::Context>&,
+                const std::shared_ptr<models::ViewportModel>&,
+                const std::shared_ptr<IWidget>& parent);
+
+            ViewFrameGuideWidget();
+
+        public:
+            DJV_UI_API virtual ~ViewFrameGuideWidget();
+
+            DJV_UI_API static std::shared_ptr<ViewFrameGuideWidget> create(
+                const std::shared_ptr<ftk::Context>&,
+                const std::shared_ptr<models::ViewportModel>&,
+                const std::shared_ptr<IWidget>& parent = nullptr);
+
+            //! Get the check box that turns the frame guide on and off, which
+            //! the View tool puts in the section's title.
+            DJV_UI_API std::shared_ptr<ftk::CheckBox> getEnabledCheckBox() const;
+
+        private:
+            FTK_PRIVATE();
+        };
+
+        //! View safe areas widget.
+        class DJV_UI_API_TYPE ViewSafeAreasWidget : public ftk::IContainer
+        {
+            FTK_NON_COPYABLE(ViewSafeAreasWidget);
+
+        protected:
+            void _init(
+                const std::shared_ptr<ftk::Context>&,
+                const std::shared_ptr<models::ViewportModel>&,
+                const std::shared_ptr<IWidget>& parent);
+
+            ViewSafeAreasWidget();
+
+        public:
+            DJV_UI_API virtual ~ViewSafeAreasWidget();
+
+            DJV_UI_API static std::shared_ptr<ViewSafeAreasWidget> create(
+                const std::shared_ptr<ftk::Context>&,
+                const std::shared_ptr<models::ViewportModel>&,
+                const std::shared_ptr<IWidget>& parent = nullptr);
+
+            //! Get the check box that turns the safe areas on and off, which
+            //! the View tool puts in the section's title.
+            DJV_UI_API std::shared_ptr<ftk::CheckBox> getEnabledCheckBox() const;
+
+        private:
+            FTK_PRIVATE();
+        };
+
+        //! View data window widget: the outline of the pixels a file holds.
+        class DJV_UI_API_TYPE ViewDataWindowWidget : public ftk::IContainer
+        {
+            FTK_NON_COPYABLE(ViewDataWindowWidget);
+
+        protected:
+            void _init(
+                const std::shared_ptr<ftk::Context>&,
+                const std::shared_ptr<models::ViewportModel>&,
+                const std::shared_ptr<IWidget>& parent);
+
+            ViewDataWindowWidget();
+
+        public:
+            DJV_UI_API virtual ~ViewDataWindowWidget();
+
+            DJV_UI_API static std::shared_ptr<ViewDataWindowWidget> create(
+                const std::shared_ptr<ftk::Context>&,
+                const std::shared_ptr<models::ViewportModel>&,
+                const std::shared_ptr<IWidget>& parent = nullptr);
+
+            //! Get the check box that turns the data window outline on and off,
+            //! which the View tool puts in the section's title.
             DJV_UI_API std::shared_ptr<ftk::CheckBox> getEnabledCheckBox() const;
 
         private:
@@ -232,6 +325,8 @@ namespace djv
                 const std::shared_ptr<models::ViewportModel>&,
                 const std::shared_ptr<IWidget>& parent = nullptr);
 
+            //! Get the check box that turns the clipping warning on and off,
+            //! which the View tool puts in the section's title.
             DJV_UI_API std::shared_ptr<ftk::CheckBox> getEnabledCheckBox() const;
 
         private:
@@ -259,6 +354,8 @@ namespace djv
                 const std::shared_ptr<models::ViewportModel>&,
                 const std::shared_ptr<IWidget>& parent = nullptr);
 
+            //! Get the check box that turns the HUD on and off, which the View
+            //! tool puts in the section's title.
             DJV_UI_API std::shared_ptr<ftk::CheckBox> getEnabledCheckBox() const;
 
         private:

@@ -70,6 +70,9 @@ namespace djv
             viewToggleWidget<ViewOutlineWidget>(m, "ViewOutlineWidget");
             viewToggleWidget<ViewGridWidget>(m, "ViewGridWidget");
             viewToggleWidget<ViewCenterMarkerWidget>(m, "ViewCenterMarkerWidget");
+            viewToggleWidget<ViewFrameGuideWidget>(m, "ViewFrameGuideWidget");
+            viewToggleWidget<ViewSafeAreasWidget>(m, "ViewSafeAreasWidget");
+            viewToggleWidget<ViewDataWindowWidget>(m, "ViewDataWindowWidget");
             viewToggleWidget<ViewClippingWarningWidget>(m, "ViewClippingWarningWidget");
             viewToggleWidget<ViewHUDWidget>(m, "ViewHUDWidget");
         }

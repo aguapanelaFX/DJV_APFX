@@ -39,6 +39,8 @@
 #include <TargetConditionals.h>
 #endif // __APPLE__
 #include <djv/App/TabBar.h>
+#include <djv/App/TagsActions.h>
+#include <djv/App/TagsMenu.h>
 #include <djv/App/TimelineActions.h>
 #include <djv/App/TimelineMenu.h>
 #include <djv/App/ToolsActions.h>
@@ -73,6 +75,7 @@
 #include <ftk/UI/Menu.h>
 #include <ftk/UI/MenuBar.h>
 #include <ftk/UI/RowLayout.h>
+#include <ftk/UI/ToolBarRow.h>
 #include <ftk/UI/ScreenshotTag.h>
 #include <ftk/UI/Splitter.h>
 #include <ftk/UI/ToolButton.h>
@@ -127,12 +130,14 @@ namespace djv
 
             std::shared_ptr<ui::Viewport> viewport;
             std::shared_ptr<tl::ui::TimelineWidget> timelineWidget;
+            std::shared_ptr<ftk::VerticalLayout> timelineLayout;
             std::shared_ptr<FileActions> fileActions;
             std::shared_ptr<ReviewActions> reviewActions;
             std::shared_ptr<CompareActions> compareActions;
             std::shared_ptr<PlaybackActions> playbackActions;
             std::shared_ptr<FrameActions> frameActions;
             std::shared_ptr<TimelineActions> timelineActions;
+            std::shared_ptr<TagsActions> tagsActions;
             std::shared_ptr<AudioActions> audioActions;
             std::shared_ptr<ViewActions> viewActions;
             std::shared_ptr<WindowActions> windowActions;
@@ -145,6 +150,7 @@ namespace djv
             std::shared_ptr<PlaybackMenu> playbackMenu;
             std::shared_ptr<FrameMenu> frameMenu;
             std::shared_ptr<TimelineMenu> timelineMenu;
+            std::shared_ptr<TagsMenu> tagsMenu;
             std::shared_ptr<AudioMenu> audioMenu;
             std::shared_ptr<ViewMenu> viewMenu;
             std::shared_ptr<WindowMenu> windowMenu;
@@ -157,7 +163,6 @@ namespace djv
             std::shared_ptr<CompareToolBar> compareToolBar;
             std::shared_ptr<ViewToolBar> viewToolBar;
             std::shared_ptr<ColorToolBar> colorToolBar;
-            std::shared_ptr<ftk::Observer<ui::Guides> > guidesObserver;
             std::shared_ptr<WindowToolBar> windowToolBar;
             std::shared_ptr<ToolsToolBar> toolsToolBar;
             std::shared_ptr<TabBar> tabBar;
@@ -167,7 +172,7 @@ namespace djv
             std::shared_ptr<ui::TourOverlay> tourOverlay;
             std::shared_ptr<ui::AboutDialog> aboutDialog;
             std::shared_ptr<ui::SysInfoDialog> sysInfoDialog;
-            std::shared_ptr<ftk::HorizontalLayout> toolBarLayout;
+            std::shared_ptr<ftk::ToolBarRow> toolBarLayout;
             std::shared_ptr<ftk::Splitter> splitter;
             std::shared_ptr<ftk::Splitter> splitter2;
             std::shared_ptr<ftk::VerticalLayout> splitterLayout;
@@ -179,9 +184,9 @@ namespace djv
             std::shared_ptr<ftk::Observer<tl::OCIOOptions> > ocioOptionsObserver;
             std::shared_ptr<ftk::Observer<tl::LUTOptions> > lutOptionsObserver;
             std::shared_ptr<ftk::Observer<ftk::ImageType> > colorBufferObserver;
+            std::shared_ptr<ftk::Observer<bool> > ditherObserver;
             std::shared_ptr<ftk::ListObserver<std::string> > openToolsObserver;
             std::shared_ptr<ftk::Observer<std::pair<std::string, std::string> > > showSectionObserver;
-            std::shared_ptr<ftk::Observer<models::MouseSettings> > mouseSettingsObserver;
             std::shared_ptr<ftk::Observer<models::TimelineSettings> > timelineSettingsObserver;
             std::shared_ptr<ftk::Observer<bool> > timelineFrameViewObserver;
 
@@ -215,9 +220,15 @@ namespace djv
             // back to; opened at its maximized size instead, it came back
             // filling the screen without being maximized, wherever the
             // platform chose to put it.
+            //
+            // The size again once it is there: the window is made on the
+            // primary display and fitted to it, so a size saved on a larger
+            // display came back cut down to the primary one. Asked for
+            // again, it is fitted to the display it was on.
             if (settings.hasPos)
             {
                 setPos(settings.pos);
+                setSize(settings.size);
             }
             if (settings.maximized)
             {
@@ -280,6 +291,10 @@ namespace djv
                 context,
                 app,
                 std::dynamic_pointer_cast<MainWindow>(shared_from_this()));
+            p.tagsActions = TagsActions::create(
+                context,
+                app,
+                std::dynamic_pointer_cast<MainWindow>(shared_from_this()));
             p.audioActions = AudioActions::create(context, app);
             p.viewActions = ViewActions::create(
                 context,
@@ -302,6 +317,7 @@ namespace djv
             p.playbackMenu = PlaybackMenu::create(context, p.playbackActions);
             p.frameMenu = FrameMenu::create(context, p.frameActions);
             p.timelineMenu = TimelineMenu::create(context, p.timelineActions);
+            p.tagsMenu = TagsMenu::create(context, app, p.tagsActions);
             p.audioMenu = AudioMenu::create(context, p.audioActions);
             p.viewMenu = ViewMenu::create(context, app, p.viewActions);
             p.windowMenu = WindowMenu::create(
@@ -319,6 +335,7 @@ namespace djv
             p.menuBar->addMenu("Playback", p.playbackMenu);
             p.menuBar->addMenu("Frame", p.frameMenu);
             p.menuBar->addMenu("Timeline", p.timelineMenu);
+            p.menuBar->addMenu("Tags", p.tagsMenu);
             p.menuBar->addMenu("Audio", p.audioMenu);
             p.menuBar->addMenu("View", p.viewMenu);
             p.menuBar->addMenu("Window", p.windowMenu);
@@ -369,16 +386,33 @@ namespace djv
             p.statusBar = StatusBar::create(context, app);
             ftk::setScreenshotTag(p.statusBar, "MainWindow.StatusBar");
 
+            // Exports having finished said in the status bar, once; the
+            // indicator beside the status letters stays.
+            std::weak_ptr<StatusBar> statusBarFinishedWeak(p.statusBar);
+            p.bottomToolBar->setExportFinishedCallback(
+                [statusBarFinishedWeak](const std::string& value)
+                {
+                    if (auto statusBar = statusBarFinishedWeak.lock())
+                    {
+                        statusBar->showMessage(value);
+                    }
+                });
+
             // The highlighted menu item's tooltip shows in the status bar,
-            // flattened to the one line there is.
+            // flattened to the one line there is, unless tooltips are
+            // turned off: it is the same text, and turning them off is
+            // asking not to be told it.
             auto statusBarWeak = std::weak_ptr<StatusBar>(p.statusBar);
+            auto windowWeak = std::weak_ptr<ftk::IWindow>(
+                std::dynamic_pointer_cast<ftk::IWindow>(shared_from_this()));
             p.menuBar->setCurrentCallback(
-                [statusBarWeak](const std::shared_ptr<ftk::Action>& action)
+                [statusBarWeak, windowWeak](const std::shared_ptr<ftk::Action>& action)
                 {
                     if (auto statusBar = statusBarWeak.lock())
                     {
                         std::string text;
-                        if (action)
+                        auto window = windowWeak.lock();
+                        if (action && window && window->getTooltipsEnabled())
                         {
                             for (const auto& line :
                                 ftk::split(action->getTooltip(), '\n'))
@@ -400,31 +434,31 @@ namespace djv
             p.layout->setSpacingRole(ftk::SizeRole::None);
             p.menuBar->setParent(p.layout);
             p.menuBarDivider = ftk::Divider::create(context, ftk::Orientation::Vertical, p.layout);
-            p.toolBarLayout = ftk::HorizontalLayout::create(context, p.layout);
-            p.toolBarLayout->setMarginRole(ftk::SizeRole::MarginSmall);
+            p.toolBarLayout = ftk::ToolBarRow::create(context, p.layout);
+            // The margin above and below is less than at the ends: the rows
+            // of the window are told apart by what is in them.
+            p.toolBarLayout->setMarginRole(ftk::SizeRole::MarginSmall, ftk::SizeRole::MarginInside);
             p.toolBarLayout->setSpacingRole(ftk::SizeRole::SpacingSmall);
             ftk::setScreenshotTag(p.toolBarLayout, "MainWindow.ToolBar");
             // Groups of buttons with a divider between them: the buttons of
             // a group touch, and nothing is drawn behind them but what a
             // button draws for itself, hovered or checked. Space alone
             // either left the groups hard to tell apart or, wide enough to
-            // tell, no longer fit a small window.
-            bool first = true;
-            for (const std::shared_ptr<ftk::ToolBar>& toolBar :
+            // tell, no longer fit a small window. When they do not fit,
+            // buttons go behind the row's menu button one at a time from
+            // the end of the row, so dragging the window's edge in takes
+            // the buttons nearest it. Nothing is kept out of turn: what
+            // goes is a tap away in the menu, the review tools included.
+            for (const auto& toolBar :
                 std::vector<std::shared_ptr<ftk::ToolBar> >{
                     p.fileToolBar,
                     p.compareToolBar,
-                    p.windowToolBar,
                     p.viewToolBar,
+                    p.windowToolBar,
                     p.toolsToolBar })
             {
-                if (!first)
-                {
-                    ftk::Divider::create(context, ftk::Orientation::Horizontal, p.toolBarLayout);
-                }
-                first = false;
                 toolBar->setSpacingRole(ftk::SizeRole::None);
-                toolBar->setParent(p.toolBarLayout);
+                p.toolBarLayout->addToolBar(toolBar);
             }
             // APFX: the viewer color bar, on its own row like the top of
             // the Nuke viewer.
@@ -442,22 +476,16 @@ namespace djv
             vLayout->setSpacingRole(ftk::SizeRole::None);
             p.tabBar->setParent(vLayout);
             p.viewport->setParent(vLayout);
-            // APFX: the viewer guides.
-            p.guidesObserver = ftk::Observer<ui::Guides>::create(
-                app->observeGuides(),
-                [this](const ui::Guides& value)
-                {
-                    _p->viewport->setGuides(value);
-                });
-
-            // APFX: the tagged segments, between the viewer and the
-            // timeline.
+            p.toolsWidget->setParent(p.splitter2);
+            // APFX: the tagged segments, over the timeline and as wide as
+            // it, so the two line up.
+            p.timelineLayout = ftk::VerticalLayout::create(context, p.splitter);
+            p.timelineLayout->setSpacingRole(ftk::SizeRole::None);
             if (auto tagsModel = app->getTagsModel())
             {
-                SegmentsBar::create(context, tagsModel, vLayout);
+                SegmentsBar::create(context, tagsModel, p.timelineWidget, p.timelineLayout);
             }
-            p.toolsWidget->setParent(p.splitter2);
-            p.timelineWidget->setParent(p.splitter);
+            p.timelineWidget->setParent(p.timelineLayout);
             p.bottomToolBar->setParent(p.layout);
             p.statusBar->setParent(p.layout);
 
@@ -470,8 +498,8 @@ namespace djv
                 {
                     "FileToolBar",
                     "CompareToolBar",
-                    "WindowToolBar",
                     "ViewToolBar",
+                    "WindowToolBar",
                     "ToolsToolBar"
                 }));
 
@@ -502,8 +530,8 @@ namespace djv
                 {
                     "FileToolBar",
                     "CompareToolBar",
-                    "WindowToolBar",
                     "ViewToolBar",
+                    "WindowToolBar",
                     "ToolsToolBar",
                     "TabBar",
                     "Timeline",
@@ -577,8 +605,20 @@ namespace djv
                     app->getFilesModel()->setCompareOptions(value);
                 });
 
+            // The thumbnails in the picture's color: with the input chosen
+            // in the settings, or otherwise each in its own media's, as the
+            // viewport draws each clip.
+            {
+                auto colorModel = app->getColorModel();
+                p.timelineWidget->setOCIOInputResolver(
+                    [colorModel](const std::string& path, const ftk::ImageTags& tags)
+                    {
+                        return colorModel->resolveLayerInput(path, tags);
+                    });
+            }
+
             p.ocioOptionsObserver = ftk::Observer<tl::OCIOOptions>::create(
-                app->getColorModel()->observeResolvedOCIOOptions(),
+                app->getColorModel()->observeOCIOOptions(),
                 [this](const tl::OCIOOptions& value)
                 {
                     auto options = _p->timelineWidget->getDisplayOptions();
@@ -604,6 +644,13 @@ namespace djv
                         ftk::WindowBufferType::F16);
                 });
 
+            p.ditherObserver = ftk::Observer<bool>::create(
+                app->getViewportModel()->observeDither(),
+                [this](bool value)
+                {
+                    setDither(value);
+                });
+
             p.openToolsObserver = ftk::ListObserver<std::string>::create(
                 app->getToolsModel()->observeOpenTools(),
                 [this](const std::vector<std::string>&)
@@ -626,13 +673,6 @@ namespace djv
                     }
                 },
                 ftk::ObserverAction::Suppress);
-
-            p.mouseSettingsObserver = ftk::Observer<models::MouseSettings>::create(
-                p.settingsModel->observeMouse(),
-                [this](const models::MouseSettings& value)
-                {
-                    _settingsUpdate(value);
-                });
 
             p.timelineSettingsObserver = ftk::Observer<models::TimelineSettings>::create(
                 p.settingsModel->observeTimeline(),
@@ -712,6 +752,47 @@ namespace djv
             return _p->menuBar;
         }
 
+        std::vector<std::pair<std::string, std::shared_ptr<ftk::Menu> > > MainWindow::getMenus() const
+        {
+            FTK_P();
+            return
+            {
+                { "File", p.fileMenu },
+                { "Review", p.reviewMenu },
+                { "Compare", p.compareMenu },
+                { "Playback", p.playbackMenu },
+                { "Frame", p.frameMenu },
+                { "Timeline", p.timelineMenu },
+                { "Audio", p.audioMenu },
+                { "View", p.viewMenu },
+                { "Window", p.windowMenu },
+                { "Color", p.colorMenu },
+                { "Tools", p.toolsMenu },
+                { "Help", p.helpMenu }
+            };
+        }
+
+        std::vector<std::shared_ptr<IActions> > MainWindow::getActionGroups() const
+        {
+            FTK_P();
+            return
+            {
+                p.fileActions,
+                p.reviewActions,
+                p.compareActions,
+                p.playbackActions,
+                p.frameActions,
+                p.timelineActions,
+                p.tagsActions,
+                p.audioActions,
+                p.viewActions,
+                p.windowActions,
+                p.colorActions,
+                p.toolsActions,
+                p.helpActions
+            };
+        }
+
         void MainWindow::click(const ftk::V2I& pos, int modifiers)
         {
             _cursorEnter(true);
@@ -748,6 +829,7 @@ namespace djv
                 { "Playback", p.playbackActions },
                 { "Frame", p.frameActions },
                 { "Timeline", p.timelineActions },
+                { "Tags", p.tagsActions },
                 { "Audio", p.audioActions },
                 { "View", p.viewActions },
                 { "Window", p.windowActions },
@@ -857,6 +939,11 @@ namespace djv
             }
         }
 
+        void MainWindow::makeCurrent()
+        {
+            _makeCurrent();
+        }
+
         void MainWindow::exportMovie(
             bool overwrite,
             const std::function<void(bool)>& callback)
@@ -872,7 +959,8 @@ namespace djv
                 // The export draws with OpenGL in this window's context,
                 // which is current once the window has been drawn and not
                 // before: a command given at startup can get here first,
-                // and nothing can then be made.
+                // and nothing can then be made. With the GPU renderer the
+                // window has no context and the export needs none.
                 _makeCurrent();
                 exportTool->exportMovie(overwrite, callback);
             }
@@ -989,18 +1077,38 @@ namespace djv
                     toolItems.push_back(item("Tools/" + tool.name));
                 }
             }
+            // The tools proper, not the "None" that stands for no tool.
+            std::vector<ui::TourItem> mouseToolItems;
+            for (size_t i = static_cast<size_t>(models::MouseTool::None) + 1;
+                i < static_cast<size_t>(models::MouseTool::Count);
+                ++i)
+            {
+                mouseToolItems.push_back(item(ftk::Format("View/MouseTool_{0}").arg(i)));
+            }
+
             std::vector<ui::TourStep> steps;
 
             // A word first, in the middle of the window: what this is and
             // how to leave it.
-            steps.push_back(ui::TourStep(
+            ui::TourStep welcome(
                 "",
                 ftk::Format("Welcome to {0} {1}").
                     arg(app->getAppInfoModel()->getFullName()).
                     arg(app->getAppInfoModel()->getVersion()),
                 "A short tour of the window follows.\n\n"
-                "Next goes on, Close skips it, and Tour in the Help menu "
-                "shows it again."));
+                "Tour in the Help menu shows it again.");
+            // DJV Studio, as the setup dialog had it before the tour; not
+            // in the commercial applications, which have no URL for it.
+            // Tagged for the site's analytics as the first-run window.
+            const std::string studioURL = app->getAppInfoModel()->getStudioURL();
+            if (!studioURL.empty())
+            {
+                welcome.withLink(
+                    "DJV Studio is the commercial version of DJV:",
+                    "grizzlypeak3d.com/djv-studio",
+                    studioURL + "?utm_source=djv-app&utm_medium=installer&utm_campaign=djv-studio");
+            }
+            steps.push_back(welcome);
 #if defined(__APPLE__) && TARGET_OS_IPHONE
             steps.push_back(ui::TourStep(
                 "MainWindow.Viewport",
@@ -1019,8 +1127,9 @@ namespace djv
                     item("File/Close"),
                     item("File/CloseAll"),
                     item("File/Reload") }).withNotes({
-                    "Open shows the system's picker; Open Folder, in the "
-                    "File menu, opens the file browser inside a folder.",
+                    "Open shows the system's picker. A timeline, review, "
+                    "or frame of an image sequence needs additional "
+                    "permissions and also asks for the containing folder.",
                     "Closed files can be opened again from Recent Files in "
                     "the File menu." }));
 #else // TARGET_OS_IPHONE
@@ -1114,12 +1223,15 @@ namespace djv
                 "Playback.TimeControls",
                 "Time",
                 "Current frame, duration, time units, and speed controls."));
-            steps.push_back(ui::TourStep(
-                "MainWindow.ViewToolBar",
-                "View tools",
-                "Frame and zoom the view.").withItems({
-                    item("View/Frame"),
-                    item("View/ZoomReset") }));
+            {
+                std::vector<ui::TourItem> items = { item("View/Frame"), item("View/ZoomReset") };
+                items.insert(items.end(), mouseToolItems.begin(), mouseToolItems.end());
+                steps.push_back(ui::TourStep(
+                    "MainWindow.ViewToolBar",
+                    "View tools",
+                    "Frame and zoom the view, and the tool used for "
+                    "dragging.").withItems(items));
+            }
             steps.push_back(ui::TourStep(
                 "MainWindow.CompareToolBar",
                 "Compare",
@@ -1184,8 +1296,12 @@ namespace djv
             steps.push_back(ui::TourStep(
                 "Settings.FFmpeg",
                 "FFmpeg settings",
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+                "Hardware decoding and decoder threads for movies.",
+#else // TARGET_OS_IPHONE
                 "Hardware decoding, decoder threads, and the FFmpeg programs "
                 "used for movies.",
+#endif // TARGET_OS_IPHONE
                 [toolsModel]
                 {
                     toolsModel->showSection("Settings", "FFmpeg");
@@ -1275,7 +1391,7 @@ namespace djv
             // for saving the review before actually closing.
             if (auto app = p.app.lock())
             {
-                app->confirmClose(
+                app->confirmExit(
                     [this]
                     {
                         ftk::Window::close();
@@ -1298,26 +1414,12 @@ namespace djv
         void MainWindow::keyPressEvent(ftk::KeyEvent& event)
         {
             FTK_P();
-            auto app = p.app.lock();
-            auto tagsModel = app ? app->getTagsModel() : nullptr;
             if (0 == event.modifiers &&
                 ftk::Key::Escape == event.key &&
                 p.presentMode->get())
             {
                 event.accept = true;
                 setPresentMode(false);
-            }
-            // APFX: [ and ] mark a segment's start and end, apart from I
-            // and O.
-            else if (0 == event.modifiers && ftk::Key::LeftBracket == event.key && tagsModel)
-            {
-                event.accept = true;
-                tagsModel->markStart();
-            }
-            else if (0 == event.modifiers && ftk::Key::RightBracket == event.key && tagsModel)
-            {
-                event.accept = true;
-                tagsModel->markEnd();
             }
             else
             {
@@ -1350,12 +1452,6 @@ namespace djv
                     app->open(paths);
                 }
             }
-        }
-
-        void MainWindow::_settingsUpdate(const models::MouseSettings& settings)
-        {
-            FTK_P();
-            p.timelineWidget->setMouseWheelScale(settings.wheelScale);
         }
 
         void MainWindow::tickEvent(
@@ -1495,6 +1591,15 @@ namespace djv
             display.thumbnailHeight = getTimelineThumbnailSize(settings.thumbnailSize);
             display.waveforms = settings.trackMedia && settings.waveforms;
             display.waveformHeight = getTimelineWaveformSize(settings.waveformSize);
+            // A capture is taken when the window has settled, which a
+            // thumbnail part way in has not.
+            if (auto app = p.app.lock())
+            {
+                if (app->isCaptureRun())
+                {
+                    display.fade = 0.F;
+                }
+            }
             p.timelineWidget->setDisplayOptions(display);
 
             if (minimize)
@@ -1503,7 +1608,7 @@ namespace djv
                 {
                     p.splitter->setParent(nullptr);
                     p.splitter2->setParent(p.splitterLayout);
-                    p.timelineWidget->setParent(p.splitterLayout);
+                    p.timelineLayout->setParent(p.splitterLayout);
                 }
             }
             else
@@ -1512,7 +1617,7 @@ namespace djv
                 {
                     p.splitter->setParent(p.splitterLayout);
                     p.splitter2->setParent(p.splitter);
-                    p.timelineWidget->setParent(p.splitter);
+                    p.timelineLayout->setParent(p.splitter);
                 }
             }
         }
@@ -1543,7 +1648,7 @@ namespace djv
 
                 p.toolsToolBar->setVisible(settings.toolsToolBar && !presentMode);
 
-                ftk::updateDividers(p.toolBarLayout);
+                // The row puts its own dividers between what it shows.
 
                 // The row goes when all of its tool bars do, rather than
                 // leaving its margin behind.
@@ -1562,7 +1667,7 @@ namespace djv
                     !presentMode);
 
                 // With nothing open the timeline has nothing to show.
-                p.timelineWidget->setVisible(
+                p.timelineLayout->setVisible(
                     settings.timeline &&
                     p.player &&
                     !presentMode);

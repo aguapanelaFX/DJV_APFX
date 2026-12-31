@@ -72,6 +72,9 @@ jobs:
     - name: Documentation check
       run: |
         cmake --build build-Debug --target djvDocsHelpCheck
+        # The application makes its window to list the menus: a display.
+        xvfb-run cmake --build build-Debug --target djvDocsActionsCheck
+        cmake --build build-Debug --target djvDocsPagesCheck
 
     - name: Run tests
       run: |
@@ -192,6 +195,9 @@ jobs:
 
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: 4
+      # Without precompiled headers, so that a file that does not include
+      # what it uses fails here rather than compile on the header's account.
+      FTK_PCH: "OFF"
       # The graphics API is chosen when the program starts, and falls back
       # to OpenGL where OpenGL ES cannot be had. Asking for it by name
       # leaves no fallback, so this job fails rather than test the other.
@@ -323,6 +329,33 @@ jobs:
       run: |
         cmake --build build-Release --config Release --target package
 
+    # Every shared library a program or library in the package needs is in
+    # the package or is part of the base system: glibc, libstdc++, the
+    # graphics stack, util-linux's libuuid, and the GPU drivers' OpenCL and
+    # CUDA. The container has many libraries installed that a user's system
+    # may not, and a program that names one does not start there.
+    - name: Check the package's libraries
+      run: |
+        rm -rf check && mkdir check
+        tar xzf build-Release/djv-*.tar.gz -C check
+        ROOT=$(ls -d check/*)
+        BASE='^(libc|libm|libdl|libpthread|librt|libstdc\+\+|libgcc_s|ld-linux-x86-64|libGL|libGLX|libOpenGL|libEGL|libdrm|libuuid|libOpenCL|libcuda)\.so'
+        FAILED=0
+        for f in $(find $ROOT/bin $ROOT/lib -type f \( -perm -u+x -o -name '*.so*' \)); do
+          readelf -d "$f" >/dev/null 2>&1 || continue
+          for n in $(readelf -d "$f" | sed -n 's/.*NEEDED.*\[\(.*\)\]/\1/p'); do
+            if ! echo "$n" | grep -q -E "$BASE" && [ -z "$(find $ROOT -name "$n" | head -1)" ]; then
+              echo "::error::${f#$ROOT/} needs $n, which the package does not have"
+              FAILED=1
+            fi
+          done
+        done
+        if [ $FAILED = 1 ]; then
+          cat build-Release/bin/djv/CMakeFiles/djv.dir/link.txt || true
+          exit 1
+        fi
+        echo "Every library needed is in the package or the base system."
+
     - uses: actions/upload-artifact@v7
       with:
         name: DJV-Linux-Packages
@@ -449,6 +482,13 @@ jobs:
       run: |
         cd build-Debug
         ctest --verbose --rerun-failed --output-on-failure --timeout 600 -C Debug
+
+    # The Python API reference in docs/python against this build's stubs:
+    # a binding or a header comment changed without the copies made again
+    # fails here. Only on this job, which is where they are made from.
+    - name: Python API reference check
+      run: |
+        cmake --build build-Debug --target djvDocsPythonStubsCheck
   # Both architectures on the one kind of runner: the Intel package is cross
   # compiled, as it is in a release made by hand. Neither is signed. The
   # signing identity is not kept here; etc/macOS/sign-release.sh signs and
@@ -844,6 +884,33 @@ jobs:
         exclude-azure-developer-cli-credential: true
         exclude-interactive-browser-credential: true
 
+    # The libraries the packages take from the dependency builds -- FFmpeg
+    # and the others -- signed too. Windows 11's Smart App Control refuses to
+    # load an unsigned DLL from a download, and the program fails to start
+    # with "Bad Image" (0xc0e90002) naming it.
+    - name: Sign the libraries
+      if: env.SIGN == 'true'
+      uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2
+      with:
+        endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+        signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+        certificate-profile-name: ${{ vars.AZURE_SIGNING_PROFILE }}
+        files-folder: ${{ github.workspace }}\install-Release\bin
+        files-folder-filter: dll
+        file-digest: SHA256
+        timestamp-rfc3161: http://timestamp.acs.microsoft.com
+        timestamp-digest: SHA256
+        exclude-environment-credential: true
+        exclude-workload-identity-credential: true
+        exclude-managed-identity-credential: true
+        exclude-shared-token-cache-credential: true
+        exclude-visual-studio-credential: true
+        exclude-visual-studio-code-credential: true
+        exclude-azure-cli-credential: false
+        exclude-azure-powershell-credential: true
+        exclude-azure-developer-cli-credential: true
+        exclude-interactive-browser-credential: true
+
     # The uninstaller is made while the installer is compiled, by the
     # packaging step below, so it is signed there: with the signing tool and
     # the Artifact Signing client the step above put on the runner, and the
@@ -877,6 +944,44 @@ jobs:
           $signtool.FullName, $dlib.FullName, $metadata
         Write-Host $command
         "DJV_NSIS_SIGN_COMMAND=$command" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+    # NSIS's own plugin DLLs (System, UserInfo and the rest) are embedded in
+    # the installer and the uninstaller, and unpacked to the temporary folder
+    # while they run. Unsigned, Smart App Control blocks them and says so
+    # (found 2026-12-04). Signed where NSIS is installed, before the
+    # packaging step, the copies embedded are the signed ones.
+    - name: Sign the NSIS plugins
+      if: env.SIGN == 'true'
+      shell: pwsh
+      run: |
+        $root = Join-Path $env:LOCALAPPDATA 'ArtifactSigning'
+        $signtool = Get-ChildItem $root -Recurse -Filter signtool.exe |
+          Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
+        $dlib = Get-ChildItem $root -Recurse -Filter Azure.CodeSigning.Dlib.dll |
+          Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
+        $metadata = Join-Path $env:RUNNER_TEMP 'signing-metadata.json'
+        $makensis = Get-Command makensis.exe -ErrorAction SilentlyContinue
+        $nsis = if ($makensis) { Split-Path $makensis.Source } else {
+          Join-Path ${env:ProgramFiles(x86)} 'NSIS' }
+        $plugins = Join-Path $nsis 'Plugins'
+        if (-not (Test-Path $plugins)) {
+          Write-Host "::error::No NSIS plugins at $plugins"
+          exit 1
+        }
+        Get-ChildItem $plugins -Recurse -Filter *.dll | ForEach-Object {
+          if ((Get-AuthenticodeSignature $_.FullName).Status -ne 'Valid') {
+            & $signtool.FullName sign /fd SHA256 `
+              /tr http://timestamp.acs.microsoft.com /td SHA256 `
+              /dlib $dlib.FullName /dmdf $metadata $_.FullName
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+          $s = Get-AuthenticodeSignature $_.FullName
+          Write-Host $_.FullName.Substring($plugins.Length + 1) $s.Status
+          if ($s.Status -ne 'Valid') {
+            Write-Host "::error::Not signed: $($_.FullName)"
+            exit 1
+          }
+        }
 
     - name: Package
       shell: cmd
@@ -924,15 +1029,30 @@ jobs:
           $dir = Join-Path $env:RUNNER_TEMP 'installed'
           Start-Process -Wait -FilePath $_.FullName -ArgumentList '/S', "/D=$dir"
           foreach ($f in @('Uninstall.exe', 'bin\djv.exe')) {
-            $path = Join-Path $dir $f
-            if (-not (Test-Path $path)) {
+            if (-not (Test-Path (Join-Path $dir $f))) {
               Write-Host "::error::The installer did not write $f"
               $failed = $true
-              continue
             }
-            $s = Get-AuthenticodeSignature $path
-            Write-Host $f $s.Status $s.SignerCertificate.Subject
-            if ($s.Status -ne 'Valid') { $failed = $true }
+          }
+          $installed = $dir
+        }
+
+        # Every program and library, in what the installer wrote and in the
+        # archive: one unsigned DLL is enough for Smart App Control to stop
+        # the program from starting.
+        $zipDir = Join-Path $env:RUNNER_TEMP 'zip'
+        Get-ChildItem build-Release -Filter 'djv-*.zip' | ForEach-Object {
+          Expand-Archive -Path $_.FullName -DestinationPath $zipDir -Force
+        }
+        foreach ($root in @($installed, $zipDir)) {
+          if (-not $root) { continue }
+          Get-ChildItem $root -Recurse -Include *.exe, *.dll, *.com | ForEach-Object {
+            $s = Get-AuthenticodeSignature $_.FullName
+            Write-Host $_.FullName.Substring($root.Length + 1) $s.Status
+            if ($s.Status -ne 'Valid') {
+              Write-Host "::error::Not signed: $($_.FullName)"
+              $failed = $true
+            }
           }
         }
         if ($failed) { exit 1 }

@@ -1,4 +1,8 @@
 add_subdirectory(djv-test)
+add_subdirectory(djv-crash-test)
+if(TARGET djvC)
+    add_subdirectory(djv-c-test)
+endif()
 
 # Scripted sessions: each shot in capture/capture.json is a test that drives
 # the application through the capture tool -- clicks, drags, keys, typed
@@ -38,6 +42,32 @@ if(NOT DJV_TESTS_NO_GL)
             message(STATUS "Capture shot ${shot} needs ${requiresMissing}; not a test")
             continue()
         endif()
+        # A shot for some systems only names them in "systems", as
+        # CMAKE_SYSTEM_NAME does (Darwin, Linux, Windows): what a default
+        # is differs between them (the renderer is Metal on macOS).
+        string(JSON systemsCount ERROR_VARIABLE systemsError
+            LENGTH ${DJV_CAPTURE_JSON} shots ${i} systems)
+        if(NOT systemsError AND systemsCount GREATER 0)
+            set(systemFound FALSE)
+            math(EXPR systemsLast "${systemsCount} - 1")
+            foreach(j RANGE ${systemsLast})
+                string(JSON system GET ${DJV_CAPTURE_JSON} shots ${i} systems ${j})
+                if(system STREQUAL CMAKE_SYSTEM_NAME)
+                    set(systemFound TRUE)
+                endif()
+            endforeach()
+            if(NOT systemFound)
+                continue()
+            endif()
+        endif()
+        # And a shot about one renderer names it in "renderer", for the
+        # command line: the default is not the same everywhere.
+        set(shotArgs)
+        string(JSON shotRenderer ERROR_VARIABLE rendererError
+            GET ${DJV_CAPTURE_JSON} shots ${i} renderer)
+        if(NOT rendererError)
+            list(APPEND shotArgs -renderer ${shotRenderer})
+        endif()
         add_test(
             NAME djv-capture-${shot}
             COMMAND djv
@@ -47,6 +77,7 @@ if(NOT DJV_TESTS_NO_GL)
                 -captureShot ${shot}
                 -captureOutput ${DJV_CAPTURE_OUTPUT}
                 -log
+                ${shotArgs}
             WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
         # The PATH entry: see djv-test/CMakeLists.txt. The audio driver: a
         # runner has no sound card, and a player that cannot open the audio
@@ -67,6 +98,37 @@ if(NOT DJV_TESTS_NO_GL)
     # A shot added to the manifest is a test added, so configure again.
     set_property(DIRECTORY APPEND PROPERTY
         CMAKE_CONFIGURE_DEPENDS ${DJV_CAPTURE_MANIFEST})
+
+    # Random input for half a minute on the sample sequence, with playback
+    # running, a fixed seed, and no error allowed in the log: what a
+    # tester does in the first minute, done by the thousand.
+    add_test(
+        NAME djv-random-input
+        COMMAND djv
+            -resetSettings
+            -settingsFile ${DJV_CAPTURE_OUTPUT}/random-input-settings.json
+            -randomInput 30
+            -randomInputSeed 1
+            -log
+            # Quoted: unquoted, CMake reads the "#" as a comment and the
+            # application was given "Counter." and nothing to play.
+            "etc/SampleData/Counter.#.png"
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
+    set_tests_properties(djv-random-input PROPERTIES
+        ENVIRONMENT_MODIFICATION "${DJV_CAPTURE_ENV}")
+
+    # Playback times on the command line are the file's own frames,
+    # whatever speed is given with them (cmdline/check.cmake).
+    add_test(
+        NAME djv-cmdline-times
+        COMMAND ${CMAKE_COMMAND}
+            -DPROGRAM=$<TARGET_FILE:djv>
+            -DFILE=etc/SampleData/Counter.0.png
+            -DOUTPUT=${DJV_CAPTURE_OUTPUT}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmdline/check.cmake
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
+    set_tests_properties(djv-cmdline-times PROPERTIES
+        ENVIRONMENT_MODIFICATION "${DJV_CAPTURE_ENV}")
 endif()
 
 if(DJV_PYTHON)

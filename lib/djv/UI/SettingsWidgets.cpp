@@ -3,12 +3,15 @@
 
 #include <djv/UI/SettingsWidgets.h>
 
+#include <djv/UI/Tooltips.h>
+
 #include <djv/Models/TimeUnitsModel.h>
 
 #if defined(TLRENDER_USD)
 #include <tlRender/IO/USD.h>
 #endif // TLRENDER_USD
 
+#include <ftk/UI/App.h>
 #include <ftk/UI/Bellows.h>
 #include <ftk/UI/CheckBox.h>
 #include <ftk/UI/ColorSwatch.h>
@@ -29,7 +32,18 @@
 #include <ftk/UI/RowLayout.h>
 #include <ftk/UI/ScreenshotTag.h>
 #include <ftk/UI/ScrollWidget.h>
+#include <ftk/UI/IWindow.h>
+#if defined(FTK_GPU)
+#include <ftk/GPU/System.h>
+#endif // FTK_GPU
 #include <ftk/Core/Format.h>
+#include <ftk/Core/String.h>
+
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif // __APPLE__
+
+#include <cctype>
 
 namespace djv
 {
@@ -63,15 +77,7 @@ namespace djv
             p.bufferFramesEdit->setStep(256);
             p.bufferFramesEdit->setLargeStep(1024);
             p.bufferFramesEdit->setTooltip(
-                "The size of the buffer the audio device is asked for, in\n"
-                "sample frames. Zero is the device's own default.\n"
-                "\n"
-                "Increase this if the audio breaks up or crackles during\n"
-                "playback. Smaller values reduce the audio latency.\n"
-                "\n"
-                "A change is applied the next time the audio device is\n"
-                "opened: with every file closed, or when the application\n"
-                "starts.");
+                tooltip("Settings/AudioBufferFrames"));
 
             p.layout = ftk::FormLayout::create(context);
 
@@ -150,22 +156,14 @@ namespace djv
             // What the number is, because it reads as a limit on DJV's
             // memory and is not one (DJV #873).
             p.videoEdit->setTooltip(
-                "Memory for decoded video frames.\n"
-                "\n"
-                "DJV uses more than this in total: the audio cache, the\n"
-                "decoders, the thumbnails and waveforms, the GPU, and the\n"
-                "application itself come on top. That is roughly a fixed\n"
-                "amount rather than a share of the cache.");
+                tooltip("Settings/CacheVideo"));
 
             p.audioEdit = ftk::FloatEdit::create(context);
             p.audioEdit->setRange(0.F, maxCacheGB);
             p.audioEdit->setStep(1.0);
             p.audioEdit->setLargeStep(10.0);
             p.audioEdit->setTooltip(
-                "Memory for decoded audio, separate from the video cache.\n"
-                "\n"
-                "It fills with as much of the in/out range as fits, so a\n"
-                "long file uses all of it.");
+                tooltip("Settings/CacheAudio"));
 
             p.readBehindEdit = ftk::FloatEdit::create(context);
             p.readBehindEdit->setRange(0.F, 10.F);
@@ -195,12 +193,7 @@ namespace djv
             // it has (DJV #664).
             const std::string cacheMaxText =
                 ftk::Format("of {0} GB").arg(maxCacheGB, 0).str();
-            const std::string cacheMaxTooltip =
-                "The largest cache this machine allows: the memory it has,\n"
-                "less the couple of gigabytes DJV itself takes to run.\n"
-                "\n"
-                "Not a promise of free memory: whatever else is open has\n"
-                "its own share.";
+            const std::string cacheMaxTooltip = tooltip("Settings/CacheMax");
             auto label = ftk::Label::create(context, cacheMaxText, hLayout);
             label->setTooltip(cacheMaxTooltip);
             p.layout->addRow("Video cache:", hLayout);
@@ -308,6 +301,148 @@ namespace djv
             return out;
         }
 
+        struct GraphicsSettingsWidget::Private
+        {
+            std::weak_ptr<ftk::App> app;
+
+            std::shared_ptr<ftk::ComboBox> rendererComboBox;
+            std::shared_ptr<ftk::Label> currentLabel;
+            std::shared_ptr<ftk::CheckBox> pacedCheckBox;
+            std::shared_ptr<ftk::FormLayout> layout;
+
+            std::shared_ptr<ftk::Observer<ftk::Renderer> > rendererObserver;
+            std::shared_ptr<ftk::Observer<bool> > pacedObserver;
+        };
+
+        void GraphicsSettingsWidget::_init(
+            const std::shared_ptr<ftk::Context>& context,
+            const std::shared_ptr<ftk::App>& app,
+            const std::shared_ptr<IWidget>& parent)
+        {
+            ISettingsWidget::_init(context, "djv::ui::GraphicsSettingsWidget", parent);
+            FTK_P();
+
+            p.app = app;
+
+#if defined(FTK_GPU)
+            // In the order of ftk::Renderer. The other renderer is named
+            // for what it is here, which is one thing on each system.
+            p.rendererComboBox = ftk::ComboBox::create(
+                context,
+                std::vector<std::string>({
+                    "OpenGL",
+#if defined(__APPLE__)
+                    "Metal"
+#else // __APPLE__
+                    "Vulkan"
+#endif // __APPLE__
+                    }));
+            p.rendererComboBox->setHStretch(ftk::Stretch::Expanding);
+            ftk::setScreenshotTag(p.rendererComboBox, "Settings.Graphics.Renderer");
+            p.rendererComboBox->setTooltip(
+#if defined(__APPLE__)
+                tooltip("Settings/RendererMetal"));
+#else // __APPLE__
+                tooltip("Settings/RendererVulkan"));
+#endif // __APPLE__
+#endif // FTK_GPU
+
+            // What is drawing now, which is not always what is asked for:
+            // the setting is for the next start, and OpenGL draws where
+            // there is no device for the other.
+            std::string current = "OpenGL";
+#if defined(FTK_GPU)
+            if (ftk::gpu::isEnabled())
+            {
+                if (auto gpuSystem = context->getSystem<ftk::gpu::System>())
+                {
+                    std::vector<std::string> pieces;
+                    for (const auto& i : gpuSystem->getInfo())
+                    {
+                        if ("GPU driver" == i.first || "GPU device" == i.first)
+                        {
+                            pieces.push_back(i.second);
+                        }
+                    }
+                    if (!pieces.empty() && !pieces.front().empty())
+                    {
+                        pieces.front()[0] = std::toupper(pieces.front()[0]);
+                    }
+                    current = ftk::join(pieces, ", ");
+                }
+            }
+#endif // FTK_GPU
+            p.currentLabel = ftk::Label::create(context, current);
+            p.currentLabel->setHStretch(ftk::Stretch::Expanding);
+
+            p.pacedCheckBox = ftk::CheckBox::create(context);
+            p.pacedCheckBox->setHStretch(ftk::Stretch::Expanding);
+            ftk::setScreenshotTag(p.pacedCheckBox, "Settings.Graphics.Paced");
+            p.pacedCheckBox->setTooltip(
+                tooltip("Settings/PacedPlayback"));
+
+            p.layout = ftk::FormLayout::create(context);
+
+            _setWidget(p.layout);
+            p.layout->setSpacingRole(ftk::SizeRole::SpacingSmall);
+#if defined(FTK_GPU)
+            p.layout->addRow("Renderer:", p.rendererComboBox);
+#endif // FTK_GPU
+            p.layout->addRow("Drawing with:", p.currentLabel);
+            p.layout->addRow("Paced playback:", p.pacedCheckBox);
+
+#if defined(FTK_GPU)
+            p.rendererComboBox->setIndexCallback(
+                [this](int value)
+                {
+                    if (auto app = _p->app.lock())
+                    {
+                        app->setRenderer(static_cast<ftk::Renderer>(value));
+                    }
+                });
+
+            p.rendererObserver = ftk::Observer<ftk::Renderer>::create(
+                app->observeRenderer(),
+                [this](ftk::Renderer value)
+                {
+                    _p->rendererComboBox->setCurrentIndex(static_cast<int>(value));
+                });
+#endif // FTK_GPU
+
+            p.pacedCheckBox->setCheckedCallback(
+                [this](bool value)
+                {
+                    if (auto app = _p->app.lock())
+                    {
+                        app->setDisplayPaced(value);
+                    }
+                });
+
+            p.pacedObserver = ftk::Observer<bool>::create(
+                app->observeDisplayPaced(),
+                [this](bool value)
+                {
+                    _p->pacedCheckBox->setChecked(value);
+                });
+        }
+
+        GraphicsSettingsWidget::GraphicsSettingsWidget() :
+            _p(new Private)
+        {}
+
+        GraphicsSettingsWidget::~GraphicsSettingsWidget()
+        {}
+
+        std::shared_ptr<GraphicsSettingsWidget> GraphicsSettingsWidget::create(
+            const std::shared_ptr<ftk::Context>& context,
+            const std::shared_ptr<ftk::App>& app,
+            const std::shared_ptr<IWidget>& parent)
+        {
+            auto out = std::shared_ptr<GraphicsSettingsWidget>(new GraphicsSettingsWidget);
+            out->_init(context, app, parent);
+            return out;
+        }
+
         struct FileBrowserSettingsWidget::Private
         {
             std::shared_ptr<models::SettingsModel> settings;
@@ -335,10 +470,7 @@ namespace djv
             p.floatingCheckBox = ftk::CheckBox::create(context);
             p.floatingCheckBox->setHStretch(ftk::Stretch::Expanding);
             p.floatingCheckBox->setTooltip(
-                "Show the file browser in a window of its own, so that it\n"
-                "does not cover what is being played while you browse.\n"
-                "\n"
-                "Takes effect the next time the file browser is opened.");
+                tooltip("Settings/FileBrowserFloating"));
 
             p.layout = ftk::FormLayout::create(context);
 
@@ -357,7 +489,7 @@ namespace djv
             if (!nativeAvailable)
             {
                 p.nfdCheckBox->setTooltip(
-                    "The native file dialog is not available in this build.");
+                    tooltip("Settings/NativeFileDialog"));
             }
 
             p.settingsObserver = ftk::Observer<models::FileBrowserSettings>::create(
@@ -433,21 +565,12 @@ namespace djv
             p.spatialComboBox = ftk::ComboBox::create(context, tl::getSpatialLabels());
             p.spatialComboBox->setHStretch(ftk::Stretch::Expanding);
             p.spatialComboBox->setTooltip(
-                "Use the spatial coordinates in OTIO files to position and\n"
-                "size the images.\n"
-                "\n"
-                "* None: Ignore the spatial coordinates.\n"
-                "* Coordinates: Use the spatial coordinates where clips\n"
-                "  provide them.\n"
-                "* Normalize: Use the spatial coordinates, and display clips\n"
-                "  without them at the size of the first clip. Use this to\n"
-                "  play clips of differing resolutions at the same size.");
+                tooltip("Settings/OTIOSpatial"));
 
             p.compatCheckBox = ftk::CheckBox::create(context);
             p.compatCheckBox->setHStretch(ftk::Stretch::Expanding);
             p.compatCheckBox->setTooltip(
-                "Enable workarounds for timelines that may not conform exactly\n"
-                "to specification.");
+                tooltip("Settings/OTIOCompat"));
 
             p.layout = ftk::FormLayout::create(context);
 
@@ -536,26 +659,20 @@ namespace djv
             p.audioComboBox = ftk::ComboBox::create(context, tl::getImageSeqAudioLabels());
             p.audioComboBox->setHStretch(ftk::Stretch::Expanding);
             p.audioComboBox->setTooltip(
-                "Open audio files for image sequences.\n"
-                "\n"
-                "* None: Do not open audio files.\n"
-                "* Ext: Find audio files by extension.\n"
-                "* Filename: Specify the file name to open.");
+                tooltip("Settings/SeqAudio"));
 
             p.audioExtensionsEdit = ftk::LineEdit::create(context);
             p.audioExtensionsEdit->setHStretch(ftk::Stretch::Expanding);
             p.audioExtensionsEdit->setTooltip(
-                "List of audio file extensions to search for.\n"
-                "\n"
-                "Example: .wav .mp3");
+                tooltip("Settings/SeqAudioExtensions"));
 
             p.audioFileNameEdit = ftk::LineEdit::create(context);
             p.audioFileNameEdit->setHStretch(ftk::Stretch::Expanding);
-            p.audioFileNameEdit->setTooltip("Audio file name to open.");
+            p.audioFileNameEdit->setTooltip(tooltip("Settings/SeqAudioFileName"));
 
             p.maxDigitsEdit = ftk::IntEdit::create(context);
             p.maxDigitsEdit->setTooltip(
-                "Maximum number of digits allowed in a frame number.");
+                tooltip("Settings/SeqMaxDigits"));
 
             p.defaultSpeedEdit = ftk::DoubleEdit::create(context);
             p.defaultSpeedEdit->setRange(1.0, 120.0);
@@ -564,36 +681,11 @@ namespace djv
                 context, tl::getMissingFramesLabels());
             p.missingFramesComboBox->setHStretch(ftk::Stretch::Expanding);
             p.missingFramesComboBox->setTooltip(
-                "What to show for a frame a sequence does not have, which\n"
-                "happens with a render still in progress.\n"
-                "\n"
-                "* Error: The frame does not read.\n"
-                "* Hold: Repeat the nearest frame before it.\n"
-                "* Black: A blank frame.\n"
-                "* Skip: Leave it out, so only the frames that are there\n"
-                "  play and the sequence is as long as they are.\n"
-                "* Gaps: Leave a hole, so every frame keeps the time it\n"
-                "  had and the gaps show on the timeline.\n"
-                "\n"
-                "The first three are decided as each frame is read, and a\n"
-                "timeline that says what it wants is followed instead. The\n"
-                "last two decide what the timeline is built from, so they\n"
-                "only apply to an image sequence opened on its own, and\n"
-                "changing to or from one opens the file again.");
+                tooltip("Settings/MissingFrames"));
 
             p.missingIndicatorCheckBox = ftk::CheckBox::create(context);
             p.missingIndicatorCheckBox->setTooltip(
-                "Mark a picture that stands in for a frame the sequence does\n"
-                "not have, so a render still in progress does not look\n"
-                "finished.\n"
-                "\n"
-                "A cross is drawn over the picture, and the heads up display\n"
-                "time says which frame is being held.\n"
-                "\n"
-                "Applies to Hold and Black. The others either show nothing or\n"
-                "leave no missing frames to mark. Unlike the setting above,\n"
-                "this is only what is drawn, so it applies to what is already\n"
-                "open.");
+                tooltip("Settings/MissingFrameIndicator"));
             ftk::setScreenshotTag(
                 p.missingIndicatorCheckBox, "Settings.MissingIndicator.Enabled");
 
@@ -776,6 +868,7 @@ namespace djv
             std::vector<std::string> buttonLabels;
             std::vector<ftk::KeyModifier> modifiers;
             std::vector<std::string> modifierLabels;
+            std::shared_ptr<ftk::ComboBox> toolComboBox;
             std::shared_ptr<ftk::FloatEdit> wheelScaleEdit;
             std::shared_ptr<ftk::FloatEdit> frameShuttleScaleEdit;
             std::map<models::MouseAction, std::shared_ptr<ftk::ComboBox> > buttonComboBoxes;
@@ -830,12 +923,16 @@ namespace djv
                 p.wheelComboBoxes[wheelAction]->setHStretch(ftk::Stretch::Expanding);
             }
 
+            p.toolComboBox = ftk::ComboBox::create(context, models::getMouseToolLabels());
+            p.toolComboBox->setHStretch(ftk::Stretch::Expanding);
+            p.toolComboBox->setTooltip(
+                tooltip("Settings/MouseTool"));
+            ftk::setScreenshotTag(p.toolComboBox, "Mouse.Tool");
+
             p.wheelScaleEdit = ftk::FloatEdit::create(context);
             p.wheelScaleEdit->setRange(.5F, 5.F);
             p.wheelScaleEdit->setTooltip(
-                "How much one wheel click zooms, in the viewport and the "
-                "timeline. The \"-\" and \"=\" keys zoom by a factor of "
-                "two regardless.");
+                tooltip("Settings/WheelScale"));
             ftk::setScreenshotTag(p.wheelScaleEdit, "Mouse.WheelScale");
 
             p.frameShuttleScaleEdit = ftk::FloatEdit::create(context);
@@ -843,9 +940,9 @@ namespace djv
             ftk::setScreenshotTag(p.frameShuttleScaleEdit, "Mouse.FrameShuttleScale");
 
             p.layout = ftk::FormLayout::create(context);
-
             _setWidget(p.layout);
             p.layout->setSpacingRole(ftk::SizeRole::SpacingSmall);
+            p.layout->addRow("Tool:", p.toolComboBox);
             std::map<models::MouseAction, std::string> mouseActionLabels =
             {
                 { models::MouseAction::PanView, "Pan view" },
@@ -899,6 +996,7 @@ namespace djv
                 [this](const models::MouseSettings& value)
                 {
                     FTK_P();
+                    p.toolComboBox->setCurrentIndex(static_cast<int>(value.tool));
                     for (const auto& i : value.bindings)
                     {
                         if (auto j = p.buttonComboBoxes.find(i.first);
@@ -933,6 +1031,17 @@ namespace djv
                     p.frameShuttleScaleEdit->setValue(value.frameShuttleScale);
                 });
 
+            p.toolComboBox->setIndexCallback(
+                [this](int index)
+                {
+                    FTK_P();
+                    if (index >= 0 && index < static_cast<int>(models::MouseTool::Count))
+                    {
+                        auto settings = p.settings->getMouse();
+                        settings.tool = static_cast<models::MouseTool>(index);
+                        p.settings->setMouse(settings);
+                    }
+                });
             for (const auto mouseAction : models::getMouseActionEnums())
             {
                 p.buttonComboBoxes[mouseAction]->setIndexCallback(
@@ -1011,6 +1120,8 @@ namespace djv
         {
             std::shared_ptr<models::SettingsModel> settings;
             std::shared_ptr<ftk::CheckBox> startPlaybackCheckBox;
+            std::shared_ptr<ftk::CheckBox> playEveryFrameCheckBox;
+            std::shared_ptr<ftk::ComboBox> decodeSizeComboBox;
             std::shared_ptr<ftk::FormLayout> layout;
 
             std::shared_ptr<ftk::Observer<models::PlaybackSettings> > settingsObserver;
@@ -1028,11 +1139,22 @@ namespace djv
 
             p.startPlaybackCheckBox = ftk::CheckBox::create(context);
 
+            p.playEveryFrameCheckBox = ftk::CheckBox::create(context);
+            p.playEveryFrameCheckBox->setTooltip(
+                tooltip("Settings/PlayEveryFrame"));
+
+            p.decodeSizeComboBox = ftk::ComboBox::create(context, models::getDecodeSizeLabels());
+            p.decodeSizeComboBox->setHStretch(ftk::Stretch::Expanding);
+            p.decodeSizeComboBox->setTooltip(
+                tooltip("Settings/DecodeSize"));
+
             p.layout = ftk::FormLayout::create(context);
 
             _setWidget(p.layout);
             p.layout->setSpacingRole(ftk::SizeRole::SpacingSmall);
             p.layout->addRow("Play on open:", p.startPlaybackCheckBox);
+            p.layout->addRow("Play every frame:", p.playEveryFrameCheckBox);
+            p.layout->addRow("Decode size:", p.decodeSizeComboBox);
 
             p.settingsObserver = ftk::Observer<models::PlaybackSettings>::create(
                 settings->observePlayback(),
@@ -1040,6 +1162,8 @@ namespace djv
                 {
                     FTK_P();
                     p.startPlaybackCheckBox->setChecked(value.startPlayback);
+                    p.playEveryFrameCheckBox->setChecked(value.playEveryFrame);
+                    p.decodeSizeComboBox->setCurrentIndex(static_cast<int>(value.decodeSize));
                 });
 
             p.startPlaybackCheckBox->setCheckedCallback(
@@ -1050,6 +1174,91 @@ namespace djv
                     settings.startPlayback = value;
                     p.settings->setPlayback(settings);
                 });
+
+            p.playEveryFrameCheckBox->setCheckedCallback(
+                [this](bool value)
+                {
+                    FTK_P();
+                    auto settings = p.settings->getPlayback();
+                    settings.playEveryFrame = value;
+                    p.settings->setPlayback(settings);
+                });
+
+            p.decodeSizeComboBox->setIndexCallback(
+                [this](int value)
+                {
+                    FTK_P();
+                    auto settings = p.settings->getPlayback();
+                    settings.decodeSize = static_cast<models::DecodeSize>(value);
+                    p.settings->setPlayback(settings);
+                });
+        }
+
+        struct ReviewSettingsWidget::Private
+        {
+            std::shared_ptr<models::SettingsModel> settings;
+
+            std::shared_ptr<ftk::LineEdit> authorEdit;
+
+            std::shared_ptr<ftk::FormLayout> layout;
+
+            std::shared_ptr<ftk::Observer<models::ReviewSettings> > settingsObserver;
+        };
+
+        void ReviewSettingsWidget::_init(
+            const std::shared_ptr<ftk::Context>& context,
+            const std::shared_ptr<models::SettingsModel>& settings,
+            const std::shared_ptr<IWidget>& parent)
+        {
+            ISettingsWidget::_init(context, "djv::ui::ReviewSettingsWidget", parent);
+            FTK_P();
+
+            p.settings = settings;
+
+            p.authorEdit = ftk::LineEdit::create(context);
+            p.authorEdit->setHStretch(ftk::Stretch::Expanding);
+            p.authorEdit->setTooltip(
+                tooltip("Settings/Author"));
+
+            p.layout = ftk::FormLayout::create(context);
+
+            _setWidget(p.layout);
+            p.layout->setSpacingRole(ftk::SizeRole::SpacingSmall);
+            p.layout->addRow("Author:", p.authorEdit);
+
+            p.settingsObserver = ftk::Observer<models::ReviewSettings>::create(
+                settings->observeReview(),
+                [this](const models::ReviewSettings& value)
+                {
+                    FTK_P();
+                    p.authorEdit->setText(value.author);
+                });
+
+            p.authorEdit->setTextChangedCallback(
+                [this](const std::string& value)
+                {
+                    FTK_P();
+                    auto settings = p.settings->getReview();
+                    settings.author = value;
+                    p.settings->setReview(settings);
+                });
+        }
+
+        ReviewSettingsWidget::ReviewSettingsWidget() :
+            _p(new Private)
+        {}
+
+        ReviewSettingsWidget::~ReviewSettingsWidget()
+        {}
+
+        std::shared_ptr<ReviewSettingsWidget> ReviewSettingsWidget::create(
+            const std::shared_ptr<ftk::Context>& context,
+            const std::shared_ptr<models::SettingsModel>& settings,
+            const std::shared_ptr<IWidget>& parent)
+        {
+            auto out = std::shared_ptr<ReviewSettingsWidget>(new ReviewSettingsWidget);
+            out->_init(context, settings, parent);
+            return out;
         }
 
         PlaybackSettingsWidget::PlaybackSettingsWidget() :
@@ -1074,9 +1283,11 @@ namespace djv
             std::shared_ptr<models::TimeUnitsModel> timeUnitsModel;
 
             std::shared_ptr<ftk::ComboBox> timeUnitsComboBox;
+            std::shared_ptr<ftk::CheckBox> startAtZeroCheckBox;
             std::shared_ptr<ftk::FormLayout> layout;
 
             std::shared_ptr<ftk::Observer<tl::TimeUnits> > timeUnitsObserver;
+            std::shared_ptr<ftk::Observer<bool> > startAtZeroObserver;
         };
 
         void TimeSettingsWidget::_init(
@@ -1091,11 +1302,17 @@ namespace djv
 
             p.timeUnitsComboBox = ftk::ComboBox::create(context, tl::getTimeUnitsLabels());
 
+            p.startAtZeroCheckBox = ftk::CheckBox::create(context);
+            p.startAtZeroCheckBox->setTooltip(
+                tooltip("Settings/StartAtZero"));
+            ftk::setScreenshotTag(p.startAtZeroCheckBox, "Settings.Time.StartAtZero");
+
             p.layout = ftk::FormLayout::create(context);
 
             _setWidget(p.layout);
             p.layout->setSpacingRole(ftk::SizeRole::SpacingSmall);
             p.layout->addRow("Time units:", p.timeUnitsComboBox);
+            p.layout->addRow("Start at zero:", p.startAtZeroCheckBox);
 
             p.timeUnitsComboBox->setIndexCallback(
                 [this](int value)
@@ -1108,6 +1325,18 @@ namespace djv
                 [this](tl::TimeUnits value)
                 {
                     _p->timeUnitsComboBox->setCurrentIndex(static_cast<int>(value));
+                });
+
+            p.startAtZeroCheckBox->setCheckedCallback(
+                [this](bool value)
+                {
+                    _p->timeUnitsModel->setStartAtZero(value);
+                });
+            p.startAtZeroObserver = ftk::Observer<bool>::create(
+                p.timeUnitsModel->observeStartAtZero(),
+                [this](bool value)
+                {
+                    _p->startAtZeroCheckBox->setChecked(value);
                 });
 
         }
@@ -1161,9 +1390,7 @@ namespace djv
             p.yuvToRGBCheckBox = ftk::CheckBox::create(context);
             p.yuvToRGBCheckBox->setHStretch(ftk::Stretch::Expanding);
             p.yuvToRGBCheckBox->setTooltip(
-                "Convert YUV to RGB on the CPU when reading.\n"
-                "\n"
-                "When disabled, YUV frames are kept and converted on the GPU.");
+                tooltip("Settings/YUVToRGB"));
             ftk::setScreenshotTag(p.yuvToRGBCheckBox, "FFmpeg.YUVtoRGB");
 
             p.hwAccelCheckBox = ftk::CheckBox::create(context);
@@ -1175,49 +1402,36 @@ namespace djv
             if (tl::ffmpeg::hasHWDecode())
             {
                 p.hwAccelCheckBox->setTooltip(
-                    "Use the GPU to decode video when possible.\n"
-                    "\n"
-                    "Falls back to software decoding automatically when hardware\n"
-                    "decoding is unavailable for a file.\n"
-                    "\n"
-                    "Takes effect the next time a file is opened.");
+                    tooltip("Settings/HardwareDecoding"));
             }
             else
             {
                 p.hwAccelCheckBox->setEnabled(false);
                 p.hwAccelCheckBox->setTooltip(
-                    "Hardware decoding is not available.");
+                    tooltip("Settings/HardwareDecoding2"));
             }
             ftk::setScreenshotTag(p.hwAccelCheckBox, "FFmpeg.HardwareDecoding");
 
             p.audioMergeCheckBox = ftk::CheckBox::create(context);
             p.audioMergeCheckBox->setHStretch(ftk::Stretch::Expanding);
             p.audioMergeCheckBox->setTooltip(
-                "Play a file's mono audio streams as the channels of one track.\n"
-                "Broadcast files, such as XDCAM MXF, carry each channel as its\n"
-                "own stream.\n"
-                "\n"
-                "When disabled, only the first stream plays.\n"
-                "\n"
-                "Takes effect the next time a file is opened.");
+                tooltip("Settings/MergeAudio"));
             ftk::setScreenshotTag(p.audioMergeCheckBox, "FFmpeg.AudioMerge");
 
             p.threadsEdit = ftk::IntEdit::create(context);
             p.threadsEdit->setRange(0, 64);
             p.threadsEdit->setTooltip(
-                "Number of threads used for decoding. Set to 0 to choose the thread "
-                "count automatically.");
+                tooltip("Settings/DecodeThreads"));
             ftk::setScreenshotTag(p.threadsEdit, "FFmpeg.Threads");
 
             p.ffmpegEdit = ftk::FileEdit::create(context);
             p.ffmpegEdit->setTooltip(
-                "Location of the ffmpeg command, used for files the built-in "
-                "FFmpeg cannot decode and for exporting movies.");
+                tooltip("Settings/FFmpegCommand"));
             ftk::setScreenshotTag(p.ffmpegEdit, "FFmpeg.FFmpegPath");
 
             p.ffprobeEdit = ftk::FileEdit::create(context);
             p.ffprobeEdit->setTooltip(
-                "Location of the ffprobe command.");
+                tooltip("Settings/FFprobeCommand"));
             ftk::setScreenshotTag(p.ffprobeEdit, "FFmpeg.FFprobePath");
 
             // Whether the command above is there at all, and which one it
@@ -1242,10 +1456,14 @@ namespace djv
             p.layout->addRow("Hardware decoding:", p.hwAccelCheckBox);
             p.layout->addRow("Merge mono audio:", p.audioMergeCheckBox);
             p.layout->addRow("I/O threads:", p.threadsEdit);
+#if !(defined(__APPLE__) && TARGET_OS_IPHONE)
+            // A tablet runs no programs beside its own, so there are none
+            // to point at, and a location it cannot find reads as a fault.
             p.layout->addRow("ffmpeg location:", p.ffmpegEdit);
             p.layout->addRow("", p.ffmpegFoundLabel);
             p.layout->addRow("ffprobe location:", p.ffprobeEdit);
             p.layout->addRow("", p.ffprobeFoundLabel);
+#endif // TARGET_OS_IPHONE
 
             p.optionsObserver = ftk::Observer<tl::ffmpeg::Options>::create(
                 settings->observeFFmpeg(),
@@ -1342,12 +1560,9 @@ namespace djv
                     ftk::Format("No {0} found.").arg(name).str() :
                     found);
                 label->setTooltip(found.empty() ?
-                    ftk::Format(
-                        "DJV did not find \"{0}\". A name on its own is "
-                        "looked for on the system path; give the location "
-                        "of the command to use one that is not there.").
+                    ftk::Format(tooltip("Settings/CommandNotFound")).
                         arg(command).str() :
-                    ftk::Format("Where DJV found \"{0}\".").
+                    ftk::Format(tooltip("Settings/CommandFound")).
                         arg(command).str());
                 label->setTextRole(found.empty() ?
                     ftk::ColorRole::Red :

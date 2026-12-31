@@ -3,8 +3,15 @@
 
 #include <djv/App/CompareActions.h>
 
+#include <djv/UI/Tooltips.h>
+
 #include <djv/App/App.h>
 #include <djv/Models/FilesModel.h>
+#include <djv/Models/TimeUnitsModel.h>
+
+#include <tlRender/Timeline/Player.h>
+
+#include <ftk/Core/Format.h>
 
 namespace djv
 {
@@ -15,6 +22,8 @@ namespace djv
             std::shared_ptr<ftk::ListObserver<std::shared_ptr<models::FilesModelItem> > > filesObserver;
             std::shared_ptr<ftk::Observer<tl::CompareOptions> > optionsObserver;
             std::shared_ptr<ftk::Observer<tl::CompareTime> > timeObserver;
+            std::shared_ptr<ftk::Observer<bool> > wipeHandlesObserver;
+            std::shared_ptr<ftk::Observer<std::optional<models::StoredFrame> > > frameStoreObserver;
         };
 
         void CompareActions::_init(
@@ -29,7 +38,7 @@ namespace djv
             // Register the commands.
             _addCommand(
                 "Next",
-                "Go to the next B file.",
+                ui::tooltip("Compare/Next"),
                 [appWeak](const nlohmann::json&)
                 {
                     if (auto app = appWeak.lock())
@@ -40,7 +49,7 @@ namespace djv
 
             _addCommand(
                 "Prev",
-                "Go to the previous B file.",
+                ui::tooltip("Compare/Prev"),
                 [appWeak](const nlohmann::json&)
                 {
                     if (auto app = appWeak.lock())
@@ -51,7 +60,7 @@ namespace djv
 
             _addCheckCommand(
                 "B",
-                "Show the B file.",
+                ui::tooltip("Compare/B"),
                 [appWeak](const nlohmann::json& args)
                 {
                     // Absent when the command is run by name rather than by
@@ -72,7 +81,7 @@ namespace djv
 
             _addCheckCommand(
                 "Wipe",
-                "Wipe between the A and B files.",
+                ui::tooltip("Compare/Wipe"),
                 [appWeak](const nlohmann::json& args)
                 {
                     // Absent when run by name; see the "B" command above.
@@ -91,8 +100,7 @@ namespace djv
 
             _addCheckCommand(
                 "Butterfly",
-                "Show the same half of the A and B files, one of them "
-                "mirrored, so that they meet on the same picture.",
+                ui::tooltip("Compare/Butterfly"),
                 [appWeak](const nlohmann::json& args)
                 {
                     // Absent when run by name; see the "B" command above.
@@ -111,7 +119,7 @@ namespace djv
 
             _addCheckCommand(
                 "Overlay",
-                "Overlay the A and B files.",
+                ui::tooltip("Compare/Overlay"),
                 [appWeak](const nlohmann::json& args)
                 {
                     // Absent when run by name; see the "B" command above.
@@ -130,7 +138,7 @@ namespace djv
 
             _addCheckCommand(
                 "Difference",
-                "Show the difference between the A and B files.",
+                ui::tooltip("Compare/Difference"),
                 [appWeak](const nlohmann::json& args)
                 {
                     // Absent when run by name; see the "B" command above.
@@ -149,7 +157,7 @@ namespace djv
 
             _addCheckCommand(
                 "Horizontal",
-                "Show the A and B files in a horizontal layout.",
+                ui::tooltip("Compare/Horizontal"),
                 [appWeak](const nlohmann::json& args)
                 {
                     // Absent when run by name; see the "B" command above.
@@ -168,7 +176,7 @@ namespace djv
 
             _addCheckCommand(
                 "Vertical",
-                "Show the A and B files in a vertical layout.",
+                ui::tooltip("Compare/Vertical"),
                 [appWeak](const nlohmann::json& args)
                 {
                     // Absent when run by name; see the "B" command above.
@@ -187,7 +195,7 @@ namespace djv
 
             _addCheckCommand(
                 "Tile",
-                "Show the A and B files in a tiled layout.",
+                ui::tooltip("Compare/Tile"),
                 [appWeak](const nlohmann::json& args)
                 {
                     // Absent when run by name; see the "B" command above.
@@ -204,9 +212,23 @@ namespace djv
                     }
                 });
 
+            _addCheckCommand(
+                "WipeHandles",
+                ui::tooltip("Compare/WipeHandles"),
+                [appWeak](const nlohmann::json& args)
+                {
+                    if (auto app = appWeak.lock())
+                    {
+                        app->getFilesModel()->setWipeHandles(
+                            args.contains("value") ?
+                            args.at("value").get<bool>() :
+                            true);
+                    }
+                });
+
             _addCommand(
                 "Relative",
-                "Compare files using relative time.",
+                ui::tooltip("Compare/Relative"),
                 [appWeak](const nlohmann::json&)
                 {
                     if (auto app = appWeak.lock())
@@ -217,12 +239,57 @@ namespace djv
 
             _addCommand(
                 "Absolute",
-                "Compare files using absolute time.",
+                ui::tooltip("Compare/Absolute"),
                 [appWeak](const nlohmann::json&)
                 {
                     if (auto app = appWeak.lock())
                     {
                         app->getFilesModel()->setCompareTime(tl::CompareTime::Absolute);
+                    }
+                });
+
+            // The frame store: a frame stored to compare against, whatever the
+            // time or the file, which a comparison of files cannot do -- a
+            // still against a movie's frames, or a frame against another of
+            // the same clip (#627).
+            _addCommand(
+                "StoreFrame",
+                ui::tooltip("Compare/StoreFrame"),
+                [appWeak](const nlohmann::json&)
+                {
+                    if (auto app = appWeak.lock())
+                    {
+                        auto player = app->observePlayer()->get();
+                        const auto& a = app->getFilesModel()->getA();
+                        if (!player || !a)
+                            return;
+                        const auto& frames = player->getCurrentVideo();
+                        if (frames.empty() || frames.front().layers.empty())
+                            return;
+                        models::StoredFrame stored;
+                        stored.frame = frames.front();
+                        stored.label = ftk::Format("{0} {1}").
+                            arg(a->path.getFileName()).
+                            arg(app->getTimeUnitsModel()->getLabel(stored.frame.time));
+                        auto filesModel = app->getFilesModel();
+                        filesModel->setFrameStore(stored);
+                        auto options = filesModel->getCompareOptions();
+                        if (tl::Compare::None == options.compare)
+                        {
+                            options.compare = tl::Compare::Wipe;
+                            filesModel->setCompareOptions(options);
+                        }
+                    }
+                });
+
+            _addCommand(
+                "ClearFrameStore",
+                ui::tooltip("Compare/ClearFrameStore"),
+                [appWeak](const nlohmann::json&)
+                {
+                    if (auto app = appWeak.lock())
+                    {
+                        app->getFilesModel()->setFrameStore(std::nullopt);
                     }
                 });
 
@@ -267,6 +334,9 @@ namespace djv
                 "Tile",
                 "CompareTile",
                 _checkCommand("Tile"));
+            _actions["WipeHandles"] = ftk::Action::create(
+                "Wipe Handles",
+                _checkCommand("WipeHandles"));
             // The keys and the commands keep the enumeration's names, which
             // are what the shortcuts are stored under; only what is shown
             // changes.
@@ -278,21 +348,32 @@ namespace djv
                 compareTimeLabels[1],
                 _command("Absolute"));
 
+            _actions["StoreFrame"] = ftk::Action::create(
+                "Store Frame",
+                _command("StoreFrame"));
+            _actions["ClearFrameStore"] = ftk::Action::create(
+                "Clear Frame Store",
+                _command("ClearFrameStore"));
+
             // Register the shortcuts.
-            _addShortcut("Next", ftk::KeyShortcut(ftk::Key::PageDown, static_cast<int>(ftk::KeyModifier::Shift)));
-            _addShortcut("Prev", ftk::KeyShortcut(ftk::Key::PageUp, static_cast<int>(ftk::KeyModifier::Shift)));
-            _addShortcut("B", ftk::KeyShortcut(ftk::Key::B, static_cast<int>(ftk::KeyModifier::Control)));
-            _addShortcut("Wipe", ftk::KeyShortcut(ftk::Key::W, static_cast<int>(ftk::KeyModifier::Control)));
+            _addShortcut("Next");
+            _addShortcut("Prev");
+            _addShortcut("B");
+            _addShortcut("Wipe");
             _addShortcut("Butterfly");
             _addShortcut("Overlay");
             _addShortcut("Difference");
             _addShortcut("Horizontal");
             _addShortcut("Vertical");
-            _addShortcut("Tile", ftk::KeyShortcut(ftk::Key::T, static_cast<int>(ftk::KeyModifier::Control)));
+            _addShortcut("Tile");
+            _addShortcut("WipeHandles");
             // The first argument names the shortcut where it is stored; the
             // second is what the shortcuts editor shows.
             _addShortcut("Relative", compareTimeLabels[0]);
             _addShortcut("Absolute", compareTimeLabels[1]);
+            // No keys yet; they can be set in the shortcuts.
+            _addShortcut("StoreFrame");
+            _addShortcut("ClearFrameStore");
 
             _shortcutsUpdate(app->getSettingsModel()->getShortcuts());
 
@@ -311,6 +392,7 @@ namespace djv
                     _actions["Horizontal"]->setEnabled(!value.empty());
                     _actions["Vertical"]->setEnabled(!value.empty());
                     _actions["Tile"]->setEnabled(!value.empty());
+                    _actions["StoreFrame"]->setEnabled(!value.empty());
                 });
 
             p.optionsObserver = ftk::Observer<tl::CompareOptions>::create(
@@ -328,6 +410,20 @@ namespace djv
                             continue;
                         _actions[labels[i]]->setChecked(enums[i] == value.compare);
                     }
+                });
+
+            p.frameStoreObserver = ftk::Observer<std::optional<models::StoredFrame> >::create(
+                app->getFilesModel()->observeFrameStore(),
+                [this](const std::optional<models::StoredFrame>& value)
+                {
+                    _actions["ClearFrameStore"]->setEnabled(value.has_value());
+                });
+
+            p.wipeHandlesObserver = ftk::Observer<bool>::create(
+                app->getFilesModel()->observeWipeHandles(),
+                [this](bool value)
+                {
+                    _actions["WipeHandles"]->setChecked(value);
                 });
 
             p.timeObserver = ftk::Observer<tl::CompareTime>::create(

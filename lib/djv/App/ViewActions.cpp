@@ -3,6 +3,8 @@
 
 #include <djv/App/ViewActions.h>
 
+#include <djv/UI/Tooltips.h>
+
 #include <djv/App/App.h>
 #include <djv/App/MainWindow.h>
 #include <djv/UI/Viewport.h>
@@ -39,7 +41,7 @@ namespace djv
                 const std::string number = pixel ?
                     std::string(ftk::Format("{0}").arg(static_cast<float>(value.value), 2)) :
                     tl::getLabel(value.value);
-                return ftk::Format("Set the aspect ratio to {0} {1}.").
+                return ftk::Format(ui::tooltip("View/AspectRatioEntry")).
                     arg(number).
                     arg(pixel ? "pixel aspect ratio (PAR)" : "display aspect ratio (DAR)");
             }
@@ -53,6 +55,7 @@ namespace djv
             std::shared_ptr<ftk::Observer<tl::BackgroundOptions> > bgOptionsObserver;
             std::shared_ptr<ftk::Observer<tl::ForegroundOptions> > fgOptionsObserver;
             std::shared_ptr<ftk::Observer<models::HUDOptions> > hudOptionsObserver;
+            std::shared_ptr<ftk::Observer<models::MouseSettings> > mouseObserver;
             std::shared_ptr<ftk::Observer<std::shared_ptr<tl::Player> > > playerObserver;
         };
 
@@ -70,7 +73,7 @@ namespace djv
             // Register the commands.
             _addCheckCommand(
                 "Frame",
-                "Frame the view to fit the image.",
+                ui::tooltip("View/Frame"),
                 [mainWindowWeak](const nlohmann::json& args)
                 {
                     const bool value = args.at("value").get<bool>();
@@ -82,7 +85,7 @@ namespace djv
 
             _addCommand(
                 "ZoomReset",
-                "Reset the view zoom to 1:1.",
+                ui::tooltip("View/ZoomReset"),
                 [mainWindowWeak](const nlohmann::json&)
                 {
                     if (auto mainWindow = mainWindowWeak.lock())
@@ -93,7 +96,7 @@ namespace djv
 
             _addCommand(
                 "ZoomIn",
-                "Zoom the view in.",
+                ui::tooltip("View/ZoomIn"),
                 [mainWindowWeak](const nlohmann::json&)
                 {
                     if (auto mainWindow = mainWindowWeak.lock())
@@ -104,7 +107,7 @@ namespace djv
 
             _addCommand(
                 "ZoomOut",
-                "Zoom the view out.",
+                ui::tooltip("View/ZoomOut"),
                 [mainWindowWeak](const nlohmann::json&)
                 {
                     if (auto mainWindow = mainWindowWeak.lock())
@@ -115,7 +118,7 @@ namespace djv
 
             _addCommand(
                 "Center",
-                "Center the view.",
+                ui::tooltip("View/Center"),
                 [mainWindowWeak](const nlohmann::json&)
                 {
                     if (auto mainWindow = mainWindowWeak.lock())
@@ -126,7 +129,7 @@ namespace djv
 
             _addCheckCommand(
                 "Red",
-                "Show the red channel.",
+                ui::tooltip("View/Red"),
                 [appWeak](const nlohmann::json& args)
                 {
                     const bool value = args.at("value").get<bool>();
@@ -142,7 +145,7 @@ namespace djv
 
             _addCheckCommand(
                 "Green",
-                "Show the green channel.",
+                ui::tooltip("View/Green"),
                 [appWeak](const nlohmann::json& args)
                 {
                     const bool value = args.at("value").get<bool>();
@@ -158,7 +161,7 @@ namespace djv
 
             _addCheckCommand(
                 "Blue",
-                "Show the blue channel.",
+                ui::tooltip("View/Blue"),
                 [appWeak](const nlohmann::json& args)
                 {
                     const bool value = args.at("value").get<bool>();
@@ -174,7 +177,7 @@ namespace djv
 
             _addCheckCommand(
                 "Alpha",
-                "Show the alpha channel.",
+                ui::tooltip("View/Alpha"),
                 [appWeak](const nlohmann::json& args)
                 {
                     const bool value = args.at("value").get<bool>();
@@ -190,7 +193,7 @@ namespace djv
 
             _addCheckCommand(
                 "Negative",
-                "Show the image as a negative.",
+                ui::tooltip("View/Negative"),
                 [appWeak](const nlohmann::json& args)
                 {
                     const bool value = args.at("value").get<bool>();
@@ -204,7 +207,7 @@ namespace djv
 
             _addCheckCommand(
                 "MirrorHorizontal",
-                "Mirror the image horizontally.",
+                ui::tooltip("View/MirrorHorizontal"),
                 [appWeak](const nlohmann::json& args)
                 {
                     const bool value = args.at("value").get<bool>();
@@ -218,7 +221,7 @@ namespace djv
 
             _addCheckCommand(
                 "MirrorVertical",
-                "Mirror the image vertically.",
+                ui::tooltip("View/MirrorVertical"),
                 [appWeak](const nlohmann::json& args)
                 {
                     const bool value = args.at("value").get<bool>();
@@ -232,7 +235,7 @@ namespace djv
 
             _addCommand(
                 "AspectRatio_0",
-                "Set the aspect ratio to the default.",
+                ui::tooltip("View/AspectRatio_0"),
                 [appWeak](const nlohmann::json&)
                 {
                     if (auto app = appWeak.lock())
@@ -245,7 +248,7 @@ namespace djv
 
             _addCheckCommand(
                 "Outline",
-                "Toggle the outline.",
+                ui::tooltip("View/Outline"),
                 [appWeak](const nlohmann::json& args)
                 {
                     const bool value = args.at("value").get<bool>();
@@ -259,7 +262,7 @@ namespace djv
 
             _addCheckCommand(
                 "Grid",
-                "Toggle the grid.",
+                ui::tooltip("View/Grid"),
                 [appWeak](const nlohmann::json& args)
                 {
                     const bool value = args.at("value").get<bool>();
@@ -273,7 +276,7 @@ namespace djv
 
             _addCheckCommand(
                 "CenterMarker",
-                "Toggle the center marker.",
+                ui::tooltip("View/CenterMarker"),
                 [appWeak](const nlohmann::json& args)
                 {
                     const bool value = args.at("value").get<bool>();
@@ -286,8 +289,50 @@ namespace djv
                 });
 
             _addCheckCommand(
+                "FrameGuide",
+                ui::tooltip("View/FrameGuide"),
+                [appWeak](const nlohmann::json& args)
+                {
+                    const bool value = args.at("value").get<bool>();
+                    if (auto app = appWeak.lock())
+                    {
+                        auto options = app->getViewportModel()->getForegroundOptions();
+                        options.frameGuide.enabled = value;
+                        app->getViewportModel()->setForegroundOptions(options);
+                    }
+                });
+
+            _addCheckCommand(
+                "SafeAreas",
+                ui::tooltip("View/SafeAreas"),
+                [appWeak](const nlohmann::json& args)
+                {
+                    const bool value = args.at("value").get<bool>();
+                    if (auto app = appWeak.lock())
+                    {
+                        auto options = app->getViewportModel()->getForegroundOptions();
+                        options.safeAreas.enabled = value;
+                        app->getViewportModel()->setForegroundOptions(options);
+                    }
+                });
+
+            _addCheckCommand(
+                "DataWindow",
+                ui::tooltip("View/DataWindow"),
+                [appWeak](const nlohmann::json& args)
+                {
+                    const bool value = args.at("value").get<bool>();
+                    if (auto app = appWeak.lock())
+                    {
+                        auto options = app->getViewportModel()->getForegroundOptions();
+                        options.dataWindow.enabled = value;
+                        app->getViewportModel()->setForegroundOptions(options);
+                    }
+                });
+
+            _addCheckCommand(
                 "ClippingWarning",
-                "Cover pixels outside the display range with a warning color: red above, magenta below.",
+                ui::tooltip("View/ClippingWarning"),
                 [appWeak](const nlohmann::json& args)
                 {
                     const bool value = args.at("value").get<bool>();
@@ -301,7 +346,7 @@ namespace djv
 
             _addCheckCommand(
                 "HUD",
-                "Toggle the HUD / information display.",
+                ui::tooltip("View/HUD"),
                 [appWeak](const nlohmann::json& args)
                 {
                     const bool value = args.at("value").get<bool>();
@@ -320,7 +365,7 @@ namespace djv
                     ftk::Format("AspectRatio_{0}").arg(i),
                     // The entry's number rather than its value, which can be
                     // changed: the tooltip says the value (see below).
-                    ftk::Format("Set the aspect ratio to custom entry {0}.").arg(i),
+                    ftk::Format(ui::tooltip("View/AspectRatioCustom")).arg(i),
                     [appWeak, i](const nlohmann::json&)
                     {
                         if (auto app = appWeak.lock())
@@ -338,6 +383,26 @@ namespace djv
                 _addShortcut(
                     ftk::Format("AspectRatio_{0}").arg(i),
                     ftk::Format("Custom Aspect Ratio {0}").arg(i));
+            }
+
+            // The mouse tools, one check command each: checking one sets
+            // it, and unchecking the one set leaves none.
+            for (size_t i = 0; i < static_cast<size_t>(models::MouseTool::Count); ++i)
+            {
+                const auto tool = static_cast<models::MouseTool>(i);
+                _addCheckCommand(
+                    ftk::Format("MouseTool_{0}").arg(i),
+                    ftk::Format(ui::tooltip("View/MouseToolCommand")).arg(models::to_string(tool)),
+                    [appWeak, tool](const nlohmann::json& args)
+                    {
+                        const bool value = args.at("value").get<bool>();
+                        if (auto app = appWeak.lock())
+                        {
+                            auto mouse = app->getSettingsModel()->getMouse();
+                            mouse.tool = value ? tool : models::MouseTool::None;
+                            app->getSettingsModel()->setMouse(mouse);
+                        }
+                    });
             }
 
             // Create the actions.
@@ -393,6 +458,15 @@ namespace djv
             _actions["CenterMarker"] = ftk::Action::create(
                 "Center Marker",
                 _checkCommand("CenterMarker"));
+            _actions["FrameGuide"] = ftk::Action::create(
+                "Frame Guide",
+                _checkCommand("FrameGuide"));
+            _actions["SafeAreas"] = ftk::Action::create(
+                "Safe Areas",
+                _checkCommand("SafeAreas"));
+            _actions["DataWindow"] = ftk::Action::create(
+                "Data Window",
+                _checkCommand("DataWindow"));
             _actions["ClippingWarning"] = ftk::Action::create(
                 "Clipping Warning",
                 _checkCommand("ClippingWarning"));
@@ -400,25 +474,50 @@ namespace djv
                 "HUD / Information Display",
                 _checkCommand("HUD"));
 
+            {
+                const std::vector<std::string> icons =
+                {
+                    "",
+                    "ViewPan",
+                    "CompareWipe",
+                    "ColorPicker",
+                    "Shuttle0"
+                };
+                for (size_t i = 0; i < static_cast<size_t>(models::MouseTool::Count); ++i)
+                {
+                    const auto tool = static_cast<models::MouseTool>(i);
+                    const std::string name = ftk::Format("MouseTool_{0}").arg(i);
+                    const std::string text = models::to_string(tool);
+                    _actions[name] = icons[i].empty() ?
+                        ftk::Action::create(text, _checkCommand(name)) :
+                        ftk::Action::create(text, icons[i], _checkCommand(name));
+                    _actions[name]->setTooltip(ftk::Format(
+                        ui::tooltip("View/MouseTool")).arg(text));
+                }
+            }
+
             // Register the shortcuts.
-            _addShortcut("Frame", ftk::Key::Backspace);
-            _addShortcut("ZoomReset", ftk::Key::_0);
-            _addShortcut("ZoomIn", ftk::Key::Equals);
-            _addShortcut("ZoomOut", ftk::Key::Minus);
-            _addShortcut("Center", ftk::Key::Backslash);
-            _addShortcut("Red", ftk::Key::R);
-            _addShortcut("Green", ftk::Key::G);
-            _addShortcut("Blue", ftk::Key::B);
-            _addShortcut("Alpha", ftk::Key::A);
-            _addShortcut("Negative", ftk::KeyShortcut(ftk::Key::I, static_cast<int>(ftk::KeyModifier::Control)));
-            _addShortcut("MirrorHorizontal", ftk::Key::H);
-            _addShortcut("MirrorVertical", ftk::Key::V);
+            _addShortcut("Frame");
+            _addShortcut("ZoomReset");
+            _addShortcut("ZoomIn");
+            _addShortcut("ZoomOut");
+            _addShortcut("Center");
+            _addShortcut("Red");
+            _addShortcut("Green");
+            _addShortcut("Blue");
+            _addShortcut("Alpha");
+            _addShortcut("Negative");
+            _addShortcut("MirrorHorizontal");
+            _addShortcut("MirrorVertical");
             _addShortcut("AspectRatio_0", "Default Aspect Ratio");
-            _addShortcut("Grid", ftk::KeyShortcut(ftk::Key::G, static_cast<int>(ftk::KeyModifier::Control)));
+            _addShortcut("Grid");
             _addShortcut("Outline");
             _addShortcut("CenterMarker");
+            _addShortcut("FrameGuide");
+            _addShortcut("SafeAreas");
+            _addShortcut("DataWindow");
             _addShortcut("ClippingWarning");
-            _addShortcut("HUD", ftk::KeyShortcut(ftk::Key::H, static_cast<int>(ftk::KeyModifier::Control)));
+            _addShortcut("HUD");
 
             _shortcutsUpdate(app->getSettingsModel()->getShortcuts());
 
@@ -477,7 +576,21 @@ namespace djv
                 {
                     _actions["Grid"]->setChecked(value.grid.enabled);
                     _actions["CenterMarker"]->setChecked(value.centerMarker.enabled);
+                    _actions["FrameGuide"]->setChecked(value.frameGuide.enabled);
+                    _actions["SafeAreas"]->setChecked(value.safeAreas.enabled);
+                    _actions["DataWindow"]->setChecked(value.dataWindow.enabled);
                     _actions["ClippingWarning"]->setChecked(value.clippingWarning.enabled);
+                });
+
+            p.mouseObserver = ftk::Observer<models::MouseSettings>::create(
+                app->getSettingsModel()->observeMouse(),
+                [this](const models::MouseSettings& value)
+                {
+                    for (size_t i = 0; i < static_cast<size_t>(models::MouseTool::Count); ++i)
+                    {
+                        _actions[ftk::Format("MouseTool_{0}").arg(i)]->setChecked(
+                            static_cast<models::MouseTool>(i) == value.tool);
+                    }
                 });
 
             p.hudOptionsObserver = ftk::Observer<models::HUDOptions>::create(

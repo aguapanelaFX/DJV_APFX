@@ -3,13 +3,22 @@
 
 #include <djv/App/ViewToolBar.h>
 
+#include <djv/UI/Tooltips.h>
+#include <djv/Models/SettingsModel.h>
+#include <ftk/UI/Divider.h>
+#include <ftk/Core/Format.h>
+
 #include <djv/App/App.h>
 #include <djv/App/MainWindow.h>
 #include <djv/App/ViewActions.h>
 #include <djv/UI/Viewport.h>
 
+#include <ftk/UI/Action.h>
+#include <ftk/UI/ChoiceToolButton.h>
 #include <ftk/UI/DoubleEdit.h>
 #include <ftk/UI/RowLayout.h>
+#include <ftk/UI/ScreenshotTag.h>
+#include <ftk/UI/ToolButton.h>
 
 namespace djv
 {
@@ -19,6 +28,8 @@ namespace djv
         {
             std::shared_ptr<ftk::DoubleEdit> zoomEdit;
             std::shared_ptr<ftk::DoubleResetButton> zoomReset;
+
+            std::shared_ptr<ftk::ChoiceToolButton> mouseToolButton;
 
             std::shared_ptr<ftk::Observer<std::pair<ftk::V2I, double> > > posZoomObserver;
             std::shared_ptr<ftk::Observer<std::shared_ptr<tl::Player> > > playerObserver;
@@ -48,10 +59,32 @@ namespace djv
             p.zoomEdit->setDefault(1.0);
             p.zoomEdit->setPrecision(2);
             p.zoomEdit->setBorderRole(ftk::ColorRole::None);
-            p.zoomEdit->setTooltip("View zoom");
+            p.zoomEdit->setTooltip(ui::tooltip("View/Zoom"));
             addWidget(p.zoomEdit);
 
             addAction(actions["ZoomReset"]);
+
+            // The mouse tools, after a divider: what a finger or a pen
+            // does on the picture, chosen here in place of a modifier key.
+            // They are one choice, so they take one place: a button for the
+            // last tool chosen, on or off, and an arrow for the list. Four
+            // buttons crowded a row that is short of room on a tablet.
+            addWidget(ftk::Divider::create(context, ftk::Orientation::Horizontal));
+            std::vector<std::shared_ptr<ftk::Action> > mouseToolActions;
+            for (size_t i = 1; i < static_cast<size_t>(models::MouseTool::Count); ++i)
+            {
+                mouseToolActions.push_back(actions[ftk::Format("MouseTool_{0}").arg(i)]);
+            }
+            p.mouseToolButton = ftk::ChoiceToolButton::create(context, mouseToolActions);
+            p.mouseToolButton->getMenuButton()->setTooltip(ui::tooltip("View/MouseToolMenu"));
+            ftk::setScreenshotTag(p.mouseToolButton->getButton(), "View.MouseTool");
+            ftk::setScreenshotTag(p.mouseToolButton->getMenuButton(), "View.MouseToolMenu");
+            addWidget(p.mouseToolButton);
+            // Listed when the tool bar does not fit, which a widget cannot be.
+            for (const auto& action : mouseToolActions)
+            {
+                addOverflowAction(action);
+            }
 
             std::weak_ptr<MainWindow> mainWindowWeak(mainWindow);
             p.zoomEdit->setCallback(

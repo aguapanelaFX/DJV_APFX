@@ -11,6 +11,7 @@ install.html Download and install
 building.html Building from source
 main-window.html Main window
 files.html Files
+formats.html File formats
 view.html View
 playback.html Playback and frame control
 timeline.html Timeline
@@ -23,5 +24,6 @@ export.html Exporting files
 settings.html Settings
 automation.html Automation
 command-line.html Command line
+actions.html Actions reference
 python.html Python
 troubleshooting.html Troubleshooting

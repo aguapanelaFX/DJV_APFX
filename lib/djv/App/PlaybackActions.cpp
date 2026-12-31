@@ -3,6 +3,8 @@
 
 #include <djv/App/PlaybackActions.h>
 
+#include <djv/UI/Tooltips.h>
+
 #include <djv/App/App.h>
 
 #include <tlRender/UI/TimelineWidget.h>
@@ -18,6 +20,7 @@ namespace djv
             std::shared_ptr<ftk::Observer<std::shared_ptr<tl::Player> > > playerObserver;
             std::shared_ptr<ftk::Observer<tl::Playback> > playbackObserver;
             std::shared_ptr<ftk::Observer<tl::Loop> > loopObserver;
+            std::shared_ptr<ftk::Observer<models::PlaybackSettings> > settingsObserver;
         };
 
         void PlaybackActions::_init(
@@ -30,7 +33,7 @@ namespace djv
             // Register the commands.
             _addCommand(
                 "Stop",
-                "Stop playback.",
+                ui::tooltip("Playback/Stop"),
                 [this](const nlohmann::json&)
                 {
                     FTK_P();
@@ -42,7 +45,7 @@ namespace djv
 
             _addCommand(
                 "Forward",
-                "Start forward playback.",
+                ui::tooltip("Playback/Forward"),
                 [this](const nlohmann::json&)
                 {
                     FTK_P();
@@ -54,7 +57,7 @@ namespace djv
 
             _addCommand(
                 "Reverse",
-                "Start reverse playback.",
+                ui::tooltip("Playback/Reverse"),
                 [this](const nlohmann::json&)
                 {
                     FTK_P();
@@ -66,7 +69,7 @@ namespace djv
 
             _addCommand(
                 "Toggle",
-                "Toggle playback.",
+                ui::tooltip("Playback/Toggle"),
                 [this](const nlohmann::json&)
                 {
                     FTK_P();
@@ -78,7 +81,7 @@ namespace djv
 
             _addCommand(
                 "JumpBack1s",
-                "Jump back 1 second.",
+                ui::tooltip("Playback/JumpBack1s"),
                 [this](const nlohmann::json&)
                 {
                     FTK_P();
@@ -90,7 +93,7 @@ namespace djv
 
             _addCommand(
                 "JumpBack10s",
-                "Jump back 10 seconds.",
+                ui::tooltip("Playback/JumpBack10s"),
                 [this](const nlohmann::json&)
                 {
                     FTK_P();
@@ -102,7 +105,7 @@ namespace djv
 
             _addCommand(
                 "JumpForward1s",
-                "Jump forward 1 second.",
+                ui::tooltip("Playback/JumpForward1s"),
                 [this](const nlohmann::json&)
                 {
                     FTK_P();
@@ -114,7 +117,7 @@ namespace djv
 
             _addCommand(
                 "JumpForward10s",
-                "Jump forward 10 seconds.",
+                ui::tooltip("Playback/JumpForward10s"),
                 [this](const nlohmann::json&)
                 {
                     FTK_P();
@@ -126,7 +129,7 @@ namespace djv
 
             _addCommand(
                 "Loop",
-                "Loop playback continuously.",
+                ui::tooltip("Playback/Loop"),
                 [this](const nlohmann::json&)
                 {
                     FTK_P();
@@ -138,7 +141,7 @@ namespace djv
 
             _addCommand(
                 "Once",
-                "Playback once and stop.",
+                ui::tooltip("Playback/Once"),
                 [this](const nlohmann::json&)
                 {
                     FTK_P();
@@ -150,7 +153,7 @@ namespace djv
 
             _addCommand(
                 "PingPong",
-                "Playback forward and reverse continuously.",
+                ui::tooltip("Playback/PingPong"),
                 [this](const nlohmann::json&)
                 {
                     FTK_P();
@@ -160,9 +163,25 @@ namespace djv
                     }
                 });
 
+            auto appWeak = std::weak_ptr<App>(app);
+            _addCheckCommand(
+                "PlayEveryFrame",
+                ui::tooltip("Playback/PlayEveryFrame"),
+                [appWeak](const nlohmann::json& args)
+                {
+                    const bool value = args.at("value").get<bool>();
+                    if (auto app = appWeak.lock())
+                    {
+                        auto settingsModel = app->getSettingsModel();
+                        auto settings = settingsModel->getPlayback();
+                        settings.playEveryFrame = value;
+                        settingsModel->setPlayback(settings);
+                    }
+                });
+
             _addCommand(
                 "SetInPoint",
-                "Set the playback in point to the current frame.",
+                ui::tooltip("Playback/SetInPoint"),
                 [this](const nlohmann::json&)
                 {
                     FTK_P();
@@ -174,7 +193,7 @@ namespace djv
 
             _addCommand(
                 "ResetInPoint",
-                "Reset the playback in point.",
+                ui::tooltip("Playback/ResetInPoint"),
                 [this](const nlohmann::json&)
                 {
                     FTK_P();
@@ -186,7 +205,7 @@ namespace djv
 
             _addCommand(
                 "SetOutPoint",
-                "Set the playback out point to the current frame.",
+                ui::tooltip("Playback/SetOutPoint"),
                 [this](const nlohmann::json&)
                 {
                     FTK_P();
@@ -198,7 +217,7 @@ namespace djv
 
             _addCommand(
                 "ResetOutPoint",
-                "Reset the playback out point.",
+                ui::tooltip("Playback/ResetOutPoint"),
                 [this](const nlohmann::json&)
                 {
                     FTK_P();
@@ -211,8 +230,7 @@ namespace djv
             // Commands without menu actions, for scripting and automation.
             _addCommand(
                 "Seek",
-                "Seek to a frame, relative to the timeline start; "
-                "e.g., { \"frame\": 100 }.",
+                ui::tooltip("Playback/Seek"),
                 [this](const nlohmann::json& args)
                 {
                     FTK_P();
@@ -227,8 +245,7 @@ namespace djv
 
             _addCommand(
                 "InOutRange",
-                "Set the playback in/out range from inclusive frames relative "
-                "to the timeline start; e.g., { \"in\": 10, \"out\": 50 }.",
+                ui::tooltip("Playback/InOutRange"),
                 [this](const nlohmann::json& args)
                 {
                     FTK_P();
@@ -287,6 +304,9 @@ namespace djv
                 "Playback Ping-Pong",
                 "PlaybackPingPong",
                 _command("PingPong"));
+            _actions["PlayEveryFrame"] = ftk::Action::create(
+                "Play Every Frame",
+                _checkCommand("PlayEveryFrame"));
             _actions["SetInPoint"] = ftk::Action::create(
                 "Set In Point",
                 _command("SetInPoint"));
@@ -301,25 +321,47 @@ namespace djv
                 _command("ResetOutPoint"));
 
             // Register the shortcuts.
-            _addShortcut("Stop", ftk::Key::K);
-            _addShortcut("Forward", ftk::Key::L);
-            _addShortcut("Reverse", ftk::Key::J);
-            _addShortcut("Toggle", "Toggle", ftk::Key::Space);
-            _addShortcut("JumpBack1s", ftk::KeyShortcut(ftk::Key::J, static_cast<int>(ftk::KeyModifier::Shift)));
-            _addShortcut("JumpBack10s", ftk::KeyShortcut(ftk::Key::J, static_cast<int>(ftk::KeyModifier::Control)));
-            _addShortcut("JumpForward1s", ftk::KeyShortcut(ftk::Key::L, static_cast<int>(ftk::KeyModifier::Shift)));
-            _addShortcut("JumpForward10s", ftk::KeyShortcut(ftk::Key::L, static_cast<int>(ftk::KeyModifier::Control)));
+            _addShortcut("Stop");
+            _addShortcut("Forward");
+            _addShortcut("Reverse");
+            _addShortcut("Toggle", "Toggle");
+            _addShortcut("JumpBack1s");
+            _addShortcut("JumpBack10s");
+            _addShortcut("JumpForward1s");
+            _addShortcut("JumpForward10s");
             _addShortcut("Loop", "Loop");
             _addShortcut("Once", "Once");
             _addShortcut("PingPong", "Ping-Pong");
-            _addShortcut("SetInPoint", ftk::Key::I);
-            _addShortcut("ResetInPoint", ftk::KeyShortcut(ftk::Key::I, static_cast<int>(ftk::KeyModifier::Shift)));
-            _addShortcut("SetOutPoint", ftk::Key::O);
-            _addShortcut("ResetOutPoint", ftk::KeyShortcut(ftk::Key::O, static_cast<int>(ftk::KeyModifier::Shift)));
+            _addShortcut("PlayEveryFrame");
+            _addShortcut("SetInPoint");
+            _addShortcut("ResetInPoint");
+            _addShortcut("SetOutPoint");
+            _addShortcut("ResetOutPoint");
 
             _shortcutsUpdate(app->getSettingsModel()->getShortcuts());
             _playbackUpdate(tl::Playback::Stop);
             _loopUpdate(tl::Loop::Loop);
+
+            // The setting is the state; the player follows it, as each new
+            // one does when it is made (see App::_activeUpdate()).
+            std::weak_ptr<models::SettingsModel> settingsWeak = app->getSettingsModel();
+            p.settingsObserver = ftk::Observer<models::PlaybackSettings>::create(
+                app->getSettingsModel()->observePlayback(),
+                [this, settingsWeak](const models::PlaybackSettings& value)
+                {
+                    FTK_P();
+                    _actions["PlayEveryFrame"]->setChecked(value.playEveryFrame);
+                    if (p.player)
+                    {
+                        p.player->setPlayEveryFrame(value.playEveryFrame);
+                        // The size pictures are decoded at: the cache is
+                        // read again when it changes, and not otherwise.
+                        if (auto settings = settingsWeak.lock())
+                        {
+                            p.player->setIOOptions(settings->getPlayerIOOptions());
+                        }
+                    }
+                });
 
             p.playerObserver = ftk::Observer<std::shared_ptr<tl::Player> >::create(
                 app->observePlayer(),

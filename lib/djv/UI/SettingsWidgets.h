@@ -13,6 +13,7 @@
 
 namespace ftk
 {
+    class App;
     struct TableIndex;
 }
 
@@ -105,7 +106,6 @@ namespace djv
             FTK_PRIVATE();
         };
 
-        //! Image sequence settings widget.
         //! OTIO settings widget.
         class DJV_UI_API_TYPE OTIOSettingsWidget : public ISettingsWidget
         {
@@ -131,6 +131,7 @@ namespace djv
             FTK_PRIVATE();
         };
 
+        //! Image sequence settings widget.
         class DJV_UI_API_TYPE ImageSeqSettingsWidget : public ISettingsWidget
         {
             FTK_NON_COPYABLE(ImageSeqSettingsWidget);
@@ -208,6 +209,31 @@ namespace djv
             FTK_PRIVATE();
         };
 
+        //! Review settings widget.
+        class DJV_UI_API_TYPE ReviewSettingsWidget : public ISettingsWidget
+        {
+            FTK_NON_COPYABLE(ReviewSettingsWidget);
+
+        protected:
+            void _init(
+                const std::shared_ptr<ftk::Context>&,
+                const std::shared_ptr<models::SettingsModel>&,
+                const std::shared_ptr<IWidget>& parent);
+
+            ReviewSettingsWidget();
+
+        public:
+            DJV_UI_API virtual ~ReviewSettingsWidget();
+
+            DJV_UI_API static std::shared_ptr<ReviewSettingsWidget> create(
+                const std::shared_ptr<ftk::Context>&,
+                const std::shared_ptr<models::SettingsModel>&,
+                const std::shared_ptr<IWidget>& parent = nullptr);
+
+        private:
+            FTK_PRIVATE();
+        };
+
         //! Keyboard shortcut editor.
         class DJV_UI_API_TYPE ShortcutEdit : public ftk::IMouseWidget
         {
@@ -277,6 +303,33 @@ namespace djv
             void _tableUpdate();
             void _edit(const ftk::TableIndex&);
 
+            FTK_PRIVATE();
+        };
+
+        //! Graphics settings widget: what the windows are drawn with. The
+        //! setting is the application's rather than one of the settings
+        //! model's, since the renderer is chosen before those are read.
+        class DJV_UI_API_TYPE GraphicsSettingsWidget : public ISettingsWidget
+        {
+            FTK_NON_COPYABLE(GraphicsSettingsWidget);
+
+        protected:
+            void _init(
+                const std::shared_ptr<ftk::Context>&,
+                const std::shared_ptr<ftk::App>&,
+                const std::shared_ptr<IWidget>& parent);
+
+            GraphicsSettingsWidget();
+
+        public:
+            DJV_UI_API virtual ~GraphicsSettingsWidget();
+
+            DJV_UI_API static std::shared_ptr<GraphicsSettingsWidget> create(
+                const std::shared_ptr<ftk::Context>&,
+                const std::shared_ptr<ftk::App>&,
+                const std::shared_ptr<IWidget>& parent = nullptr);
+
+        private:
             FTK_PRIVATE();
         };
 

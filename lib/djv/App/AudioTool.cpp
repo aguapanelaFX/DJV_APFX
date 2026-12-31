@@ -3,6 +3,9 @@
 
 #include <djv/App/AudioTool.h>
 
+#include <djv/UI/AudioMeter.h>
+#include <djv/UI/Tooltips.h>
+
 #include <djv/App/App.h>
 #include <djv/Models/AudioModel.h>
 #include <djv/Models/FilesModel.h>
@@ -29,6 +32,7 @@ namespace djv
 
             std::shared_ptr<ftk::ComboBox> deviceComboBox;
             std::shared_ptr<ftk::IntEditSlider> volumeSlider;
+            std::shared_ptr<ui::AudioMeter> meter;
             std::shared_ptr<ftk::CheckBox> muteCheckBox;
             std::shared_ptr<ftk::ComboBox> channelComboBox;
             std::shared_ptr<ftk::DoubleEditSlider> syncOffsetSlider;
@@ -38,6 +42,7 @@ namespace djv
             std::shared_ptr<ftk::Observer<float> > volumeObserver;
             std::shared_ptr<ftk::Observer<bool> > muteObserver;
             std::shared_ptr<ftk::Observer<std::shared_ptr<tl::Player> > > playerObserver;
+            std::shared_ptr<ftk::ListObserver<float> > levelsObserver;
             std::shared_ptr<ftk::Observer<int> > channelObserver;
             std::shared_ptr<ftk::Observer<double> > syncOffsetObserver;
         };
@@ -59,7 +64,8 @@ namespace djv
             FTK_P();
 
             p.deviceComboBox = ftk::ComboBox::create(context);
-            p.deviceComboBox->setTooltip("Audio output device");
+            p.deviceComboBox->setHStretch(ftk::Stretch::Expanding);
+            p.deviceComboBox->setTooltip(ui::tooltip("Audio/Device"));
             ftk::setScreenshotTag(p.deviceComboBox, "Audio.Device");
 
             p.volumeSlider = ftk::IntEditSlider::create(context);
@@ -68,11 +74,16 @@ namespace djv
             p.volumeSlider->setLargeStep(10);
             ftk::setScreenshotTag(p.volumeSlider, "Audio.Volume");
 
+            p.meter = ui::AudioMeter::create(context);
+            p.meter->setTooltip(ui::tooltip("Audio/Levels"));
+            ftk::setScreenshotTag(p.meter, "Audio.Levels");
+
             p.muteCheckBox = ftk::CheckBox::create(context);
             ftk::setScreenshotTag(p.muteCheckBox, "Audio.Mute");
 
             p.channelComboBox = ftk::ComboBox::create(context);
-            p.channelComboBox->setTooltip("Audio channel to play");
+            p.channelComboBox->setHStretch(ftk::Stretch::Expanding);
+            p.channelComboBox->setTooltip(ui::tooltip("Audio/Channel"));
             ftk::setScreenshotTag(p.channelComboBox, "Audio.Channel");
 
             p.syncOffsetSlider = ftk::DoubleEditSlider::create(context);
@@ -86,6 +97,7 @@ namespace djv
             formLayout->setSpacingRole(ftk::SizeRole::SpacingSmall);
             formLayout->addRow("Device:", p.deviceComboBox);
             formLayout->addRow("Volume:", p.volumeSlider);
+            formLayout->addRow("Levels (dB):", p.meter);
             formLayout->addRow("Mute:", p.muteCheckBox);
             formLayout->addRow("Play channel:", p.channelComboBox);
             formLayout->addRow("Sync offset (seconds):", p.syncOffsetSlider);
@@ -191,7 +203,21 @@ namespace djv
                 app->observePlayer(),
                 [this](const std::shared_ptr<tl::Player>& value)
                 {
-                    _p->info = value ? value->getIOInfo().audio : tl::AudioInfo();
+                    FTK_P();
+                    p.info = value ? value->getIOInfo().audio : tl::AudioInfo();
+                    // The levels of what this player plays: a bar for each
+                    // channel of its audio, starting from nothing.
+                    p.levelsObserver.reset();
+                    p.meter->setLevels({});
+                    if (value)
+                    {
+                        p.levelsObserver = ftk::ListObserver<float>::create(
+                            value->observeAudioLevels(),
+                            [this](const std::vector<float>& value)
+                            {
+                                _p->meter->setLevels(value);
+                            });
+                    }
                     _widgetUpdate();
                 });
 

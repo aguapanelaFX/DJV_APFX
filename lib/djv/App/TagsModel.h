@@ -13,9 +13,14 @@
 #include <string>
 #include <vector>
 
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+
 namespace ftk
 {
     class Context;
+    class Path;
 }
 
 namespace djv
@@ -42,6 +47,10 @@ namespace djv
             int64_t     start = 0;
             int64_t     end   = 0;
             std::string note;
+
+            //! Names the segment while the application runs, whatever its
+            //! place in the list. Not saved.
+            uint64_t    id    = 0;
 
             bool operator == (const Segment&) const = default;
         };
@@ -92,9 +101,19 @@ namespace djv
             DJV_APP_API std::shared_ptr<ftk::IObservable<int> > observeSelected() const;
             DJV_APP_API std::shared_ptr<ftk::IObservable<bool> > observeHasFile() const;
 
+            //! The tag shown, or -1 for all of them. The segments strip and
+            //! list, and stepping between segments, follow it. The exports
+            //! always have every segment.
+            DJV_APP_API std::shared_ptr<ftk::IObservable<int> > observeFilter() const;
+            DJV_APP_API void setFilter(int);
+
+            //! What went wrong reading or saving the tags, or empty.
+            DJV_APP_API std::shared_ptr<ftk::IObservable<std::string> > observeError() const;
+
             //! The first and last frame of the file, and the current frame,
             //! for drawing.
             DJV_APP_API std::shared_ptr<ftk::IObservable<std::pair<int64_t, int64_t> > > observeRange() const;
+            DJV_APP_API double getRate() const;
             DJV_APP_API std::shared_ptr<ftk::IObservable<int64_t> > observeCurrentFrame() const;
             DJV_APP_API std::shared_ptr<ftk::IObservable<SegmentMark> > observeMark() const;
 
@@ -112,6 +131,31 @@ namespace djv
             DJV_APP_API void addSegment(int tag);
             DJV_APP_API void setSegment(int, const Segment&);
             DJV_APP_API void removeSegment(int);
+
+            //! Edit or remove the segment with the given ID.
+            DJV_APP_API void editSegment(uint64_t id, const std::function<void(Segment&)>&);
+            DJV_APP_API void removeSegmentID(uint64_t id);
+
+            //! What the number keys do: add the marked range to the tag, or
+            //! with no mark, move the selected segment to it. Returns what
+            //! was done, to show.
+            DJV_APP_API std::string assign(int tag);
+
+            //! Select the next segment after the current frame, or the
+            //! previous one before it.
+            DJV_APP_API void step(bool next);
+
+            //! Loop the selected segment, or the one at the current frame.
+            //! This is the one thing here that sets the player's in and out
+            //! points; turning it off puts them, and the loop mode, back.
+            //! Returns false when there is no segment to loop.
+            DJV_APP_API bool setLoop(bool);
+            DJV_APP_API std::shared_ptr<ftk::IObservable<bool> > observeLoop() const;
+
+            //! Take the tags and segments to another version of the file,
+            //! about to be opened, if it has none of its own. They are
+            //! saved with the new version when asked.
+            DJV_APP_API void carryTo(const ftk::Path&, bool save);
 
             //! Select a segment, or -1 for none.
             DJV_APP_API void select(int);
@@ -148,7 +192,10 @@ namespace djv
             void _load();
             void _save();
             void _pushUndo();
-            void _sort();
+            void _sort(std::vector<Segment>&) const;
+            void _loopUpdate();
+            std::filesystem::path _fallbackPath() const;
+            void _error(const std::string&);
 
             FTK_PRIVATE();
         };

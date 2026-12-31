@@ -168,6 +168,9 @@ namespace djv
                     options.look = std::string();
                 }
                 p.options->setIfChanged(options);
+                // The lists follow, as setOptions() has them: a new input or
+                // display has views of its own.
+                p.data->setIfChanged(_getData(options));
             }
         }
 
@@ -200,6 +203,9 @@ namespace djv
                     options.look = std::string();
                 }
                 p.options->setIfChanged(options);
+                // The lists follow, as setOptions() has them: a new input or
+                // display has views of its own.
+                p.data->setIfChanged(_getData(options));
             }
         }
 
@@ -218,6 +224,9 @@ namespace djv
                     options.look = std::string();
                 }
                 p.options->setIfChanged(options);
+                // The lists follow, as setOptions() has them: a new input or
+                // display has views of its own.
+                p.data->setIfChanged(_getData(options));
             }
         }
 
@@ -231,6 +240,9 @@ namespace djv
                 options.enabled = true;
                 options.look = value > 0 ? looks[value] : std::string();
                 p.options->setIfChanged(options);
+                // The lists follow, as setOptions() has them: a new input or
+                // display has views of its own.
+                p.data->setIfChanged(_getData(options));
             }
         }
 
@@ -309,6 +321,22 @@ namespace djv
                 {
                     out.viewIndex = j - out.views.begin();
                 }
+                if (!out.views.empty())
+                {
+                    const std::string& view = out.views[out.viewIndex];
+                    const char* name = p.ocioConfig->getDisplayViewColorSpaceName(
+                        display.c_str(), view.c_str());
+                    std::string colorSpaceName = name ? name : "";
+                    if (OCIO::OCIO_VIEW_USE_DISPLAY_NAME == colorSpaceName)
+                    {
+                        colorSpaceName = display;
+                    }
+                    if (auto colorSpace = p.ocioConfig->getColorSpace(colorSpaceName.c_str()))
+                    {
+                        const char* encoding = colorSpace->getEncoding();
+                        out.hdr = encoding && std::string(encoding) == "hdr-video";
+                    }
+                }
 
                 out.looks.push_back("None");
                 for (int i = 0; i < p.ocioConfig->getNumLooks(); ++i)
@@ -335,7 +363,7 @@ namespace djv
                 switch (options.config)
                 {
                 case tl::OCIOConfig::BuiltIn:
-                    p.ocioConfig = OCIO::Config::CreateFromFile("ocio://default");
+                    p.ocioConfig = OCIO::Config::CreateFromFile(tl::getBuiltInOCIOConfig().c_str());
                     break;
                 case tl::OCIOConfig::EnvVar:
                     // Without the variable there is nothing to read; the

@@ -4,7 +4,8 @@ name: Deploy docs to GitHub Pages
 # is deployed is what is in the repository, and the same files are installed
 # with the application and read from disk. The one page made here is the
 # change log, from ChangeLog.md, with the navigation written over the pages
-# to list it -- the same two scripts an install runs.
+# to list it -- the same two scripts an install runs. The pages say the
+# version they describe, read from the version header.
 
 on:
   push:
@@ -12,6 +13,7 @@ on:
     paths:
       - "docs/**"
       - "ChangeLog.md"
+      - "lib/djv/Models/Version.h"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -24,29 +26,39 @@ concurrency:
   group: "pages"
   cancel-in-progress: false
 
+# Two jobs, as GitHub's own example has it: the artifact is uploaded by one
+# and deployed by the next, once it is finished. Deployed from the same job,
+# straight after the upload, the deployment sometimes could not find it yet
+# ("No artifacts named github-pages"), and each re-run then added another,
+# which fails differently ("Multiple artifacts"). Now a failed deployment
+# re-runs alone, with the one artifact.
 jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Change log page
+        run: |
+          cmake -DCHANGELOG_IN=ChangeLog.md -DCHANGELOG_OUT=docs/changelog.html -P docs/Changelog.cmake
+          cmake -DNAV_DIR=docs -DNAV_LIST=docs/nav.txt -DNAV_EXTRA=docs/nav-pages.txt -DNAV_VERSION_FILE=lib/djv/Models/Version.h -P docs/Nav.cmake
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v6
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: docs
+
   deploy:
+    needs: build
     runs-on: ubuntu-24.04
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Change log page
-        run: |
-          cmake -DCHANGELOG_IN=ChangeLog.md -DCHANGELOG_OUT=docs/changelog.html -P docs/Changelog.cmake
-          cmake -DNAV_DIR=docs -DNAV_LIST=docs/nav.txt -DNAV_EXTRA=docs/nav-pages.txt -P docs/Nav.cmake
-
-      - name: Configure Pages
-        uses: actions/configure-pages@v5
-
-      - name: Upload artifact
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: docs
-
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

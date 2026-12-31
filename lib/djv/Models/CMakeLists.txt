@@ -1,12 +1,19 @@
 set(HEADERS
+    Adjustments.h
     AnnotationsModel.h
     AppInfoModel.h
     AudioModel.h
     ColorModel.h
+    ColorTabsModel.h
+    DisplaysModel.h
     CommandsModel.h
     DrawModel.h
     Export.h
+    ExportQueue.h
+    ExportRender.h
     FilesModel.h
+    HUD.h
+    Info.h
     MarkersModel.h
     OCIOModel.h
     Parse.h
@@ -14,6 +21,10 @@ set(HEADERS
     RecentFilesModel.h
     Review.h
     Stroke.h
+    StrokeDraw.h
+    Shuttle.h
+    Status.h
+    Wipe.h
     SettingsKeys.h
     SettingsModel.h
     ShellCommand.h
@@ -25,13 +36,20 @@ set(HEADERS
 set(HEADERS_PRIVATE)
 
 set(SOURCE
+    Adjustments.cpp
     AnnotationsModel.cpp
     AppInfoModel.cpp
     AudioModel.cpp
     ColorModel.cpp
+    ColorTabsModel.cpp
+    DisplaysModel.cpp
     CommandsModel.cpp
     DrawModel.cpp
+    ExportQueue.cpp
+    ExportRender.cpp
     FilesModel.cpp
+    HUD.cpp
+    Info.cpp
     MarkersModel.cpp
     OCIOModel.cpp
     Parse.cpp
@@ -39,6 +57,10 @@ set(SOURCE
     RecentFilesModel.cpp
     Review.cpp
     Stroke.cpp
+    StrokeDraw.cpp
+    Shuttle.cpp
+    Status.cpp
+    Wipe.cpp
     SettingsKeys.cpp
     SettingsModel.cpp
     ShellCommand.cpp
@@ -92,13 +114,13 @@ set_target_properties(djvModels PROPERTIES PUBLIC_HEADER "${HEADERS}")
 install(
     TARGETS djvModels
     EXPORT djvModelsTargets
-    ARCHIVE DESTINATION lib COMPONENT dev
-    LIBRARY DESTINATION lib
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT dev
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     RUNTIME DESTINATION bin
     PUBLIC_HEADER DESTINATION include/djv/Models COMPONENT dev)
 install(
     EXPORT djvModelsTargets
     FILE djvModelsTargets.cmake
-    DESTINATION "lib/cmake/djv"
+    DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/djv"
     NAMESPACE djv::
     COMPONENT dev)

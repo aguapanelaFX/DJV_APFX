@@ -22,7 +22,7 @@ project(
     VERSION ${DJV_VERSION_MAJOR}.${DJV_VERSION_MINOR}.${DJV_VERSION_PATCH}
     DESCRIPTION "DJV is an open source application for media playback and review."
     HOMEPAGE_URL "https://github.com/grizzlypeak3d/DJV"
-    LANGUAGES CXX)
+    LANGUAGES CXX C)
 
 # A Python wheel build: scikit-build-core sets SKBUILD. The wheel settings
 # are read before the options below, the way "cmake -C" would read them, so
@@ -64,6 +64,16 @@ list(APPEND CMAKE_MODULE_PATH ${PROJECT_SOURCE_DIR}/cmake/Modules)
 # component, so a source build still gets the development files.
 set(CMAKE_INSTALL_DEFAULT_COMPONENT_NAME runtime)
 
+# On Linux a program records only the shared libraries it calls into. A
+# dependency's CMake package can name a shared library from the system it
+# was built on -- in the packaging container, which has many installed,
+# libdeflate and pugixml -- that nothing calls, and the package would then
+# not start where that library is missing. Ubuntu's toolchain does this by
+# default; Rocky's does not.
+if(UNIX AND NOT APPLE)
+    add_link_options(LINKER:--as-needed)
+endif()
+
 if(NOT CMAKE_CXX_STANDARD)
     set(CMAKE_CXX_STANDARD 20)
 endif()
@@ -98,6 +108,17 @@ if(APPLE)
     set(CMAKE_FIND_FRAMEWORK LAST)
 endif()
 
+# Where the libraries go, relative to the install prefix: a packager names
+# another directory with CMAKE_INSTALL_LIBDIR. Not the default of CMake's
+# GNUInstallDirs, which is lib64 on some Linux distributions: the super build
+# and the wheels use lib everywhere.
+if(NOT CMAKE_INSTALL_LIBDIR)
+    set(CMAKE_INSTALL_LIBDIR lib)
+elseif(IS_ABSOLUTE "${CMAKE_INSTALL_LIBDIR}")
+    file(RELATIVE_PATH CMAKE_INSTALL_LIBDIR
+        "${CMAKE_INSTALL_PREFIX}" "${CMAKE_INSTALL_LIBDIR}")
+endif()
+
 if(WIN32)
 elseif(APPLE)
     # Only the bundle keeps the libraries in Frameworks; the zip and a
@@ -106,21 +127,35 @@ elseif(APPLE)
     if(DJV_MACOS_PACKAGE)
         set(CMAKE_INSTALL_RPATH "@executable_path/../Frameworks")
     else()
-        set(CMAKE_INSTALL_RPATH "@executable_path/../lib")
+        set(CMAKE_INSTALL_RPATH "@executable_path/../${CMAKE_INSTALL_LIBDIR}")
     endif()
+else()
+    set(CMAKE_INSTALL_RPATH "$ORIGIN/../${CMAKE_INSTALL_LIBDIR}")
+endif()
+# The path above is from a directory beside the libraries' own. Theirs can be
+# further down, as Debian's lib/x86_64-linux-gnu is, and then they find each
+# other from where they are.
+if(CMAKE_INSTALL_LIBDIR MATCHES "/")
+    if(APPLE)
+        list(APPEND CMAKE_INSTALL_RPATH "@loader_path")
+    elseif(UNIX)
+        list(APPEND CMAKE_INSTALL_RPATH "$ORIGIN")
+    endif()
+endif()
+if(NOT WIN32)
     # The freshly built libraries have to come before the installed
     # copies, or a binary run from the build tree quietly loads the
     # stale install -- so they are gathered into one directory that
     # leads the search path. The install prefix entry cannot simply be
     # dropped: CMake adds it back for the prebuilt dependencies, and
     # after the build tree's own directories only because they are
-    # listed here first.
+    # listed here first. Linux as well as macOS: there the order CMake
+    # makes on its own put the prefix first, and a profile of the build
+    # tree's djv was of the installed GPU library.
     set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
     set(CMAKE_BUILD_RPATH
         "${CMAKE_BINARY_DIR}/lib"
         "${CMAKE_INSTALL_PREFIX}/lib")
-else()
-    set(CMAKE_INSTALL_RPATH "$ORIGIN/../lib")
 endif()
 # The rest of an rpath, relative to <prefix>/lib: a wheel names the libraries
 # of the tlrender and feather_tk packages beside it. The libraries are loaded
@@ -128,7 +163,7 @@ endif()
 # from the library rather than the executable.
 if(DJV_INSTALL_RPATH_EXTRA)
     if(APPLE)
-        set(CMAKE_INSTALL_RPATH "@loader_path/../lib")
+        set(CMAKE_INSTALL_RPATH "@loader_path/../${CMAKE_INSTALL_LIBDIR}")
         foreach(path ${DJV_INSTALL_RPATH_EXTRA})
             list(APPEND CMAKE_INSTALL_RPATH "@loader_path/${path}")
         endforeach()
@@ -145,6 +180,32 @@ set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 # Dependencies
 
 find_package(ZLIB REQUIRED)
+
+# The iPad: tlRender, the resources, the models and the C interface over
+# them for DJV Studio's Swift application, and none of the desktop. Built
+# through feather-tk's iOS toolchain file by DJV Studio's build.
+if(IOS)
+    add_subdirectory(deps/tlRender)
+    add_library(tlRender::tlCore ALIAS tlCore)
+    add_library(tlRender::tlGL ALIAS tlGL)
+    add_library(tlRender::tlIO ALIAS tlIO)
+    add_library(tlRender::tlTimeline ALIAS tlTimeline)
+    add_library(tlRender::tlUI ALIAS tlUI)
+    if(TARGET tlC)
+        add_library(tlRender::tlC ALIAS tlC)
+    endif()
+    add_subdirectory(lib/djv/Resource)
+    add_subdirectory(lib/djv/Models)
+    add_subdirectory(lib/djv/C)
+    add_subdirectory(lib/djv/UI)
+    add_subdirectory(lib/djv/App)
+    # The documentation goes inside the iPad application, and with it
+    # the legal notices, which have to be reachable from it: the notices
+    # first, since the documentation installs the page they make.
+    add_subdirectory(etc/Legal)
+    add_subdirectory(docs)
+    return()
+endif()
 
 # Python dependencies
 #
@@ -187,8 +248,11 @@ if(DJV_TLRENDER_PACKAGE)
     find_package(tlRender REQUIRED)
     # The resource tool is the feather-tk package's imported target; the
     # name ftk_icon_resources() falls back on is the one inside feather-tk's
-    # own tree.
-    set(ftk_RESOURCE_COMMAND ftk::ftk-resource)
+    # own tree. A cross build cannot run it, and names a native one with
+    # ftk_RESOURCE, which the function uses.
+    if(NOT ftk_RESOURCE)
+        set(ftk_RESOURCE_COMMAND ftk::ftk-resource)
+    endif()
     if(DJV_PYTHON)
         # feather-tk builds this library when it is added with tlRender; an
         # installed one leaves it to us. Built the same way, since the
@@ -216,6 +280,9 @@ else()
     add_library(tlRender::tlIO ALIAS tlIO)
     add_library(tlRender::tlTimeline ALIAS tlTimeline)
     add_library(tlRender::tlUI ALIAS tlUI)
+    if(TARGET tlC)
+        add_library(tlRender::tlC ALIAS tlC)
+    endif()
 endif()
 
 #-------------------------------------------------------------------------------
@@ -239,17 +306,22 @@ if(NOT SKBUILD)
         add_subdirectory(etc/Linux)
     endif()
 endif()
+# Precompiled headers for this project's targets (feather-tk's
+# cmake/ftkPrecompiledHeaders.cmake); an older feather-tk has none.
+if(COMMAND ftk_precompile_headers)
+    ftk_precompile_headers(${PROJECT_SOURCE_DIR})
+endif()
 
 include(CMakePackageConfigHelpers)
 set(INCLUDE_INSTALL_DIR include/djv)
 configure_package_config_file(
     djvConfig.cmake.in
     ${CMAKE_CURRENT_BINARY_DIR}/djvConfig.cmake
-    INSTALL_DESTINATION lib/cmake/djv
+    INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/djv
     PATH_VARS INCLUDE_INSTALL_DIR)
 install(
     FILES ${CMAKE_CURRENT_BINARY_DIR}/djvConfig.cmake
-    DESTINATION lib/cmake/djv
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/djv
     COMPONENT dev)
 
 #-------------------------------------------------------------------------------

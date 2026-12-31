@@ -3,13 +3,17 @@
 
 #include <djv/App/SecondaryWindow.h>
 
+#include <djv/Models/DisplaysModel.h>
+
 #include <djv/App/App.h>
+#include <djv/Models/ViewportModel.h>
 #include <djv/App/MainWindow.h>
 #include <djv/UI/Viewport.h>
 #include <djv/Models/AppInfoModel.h>
 
 #include <ftk/UI/MenuBar.h>
 #include <ftk/Core/Format.h>
+
 
 namespace djv
 {
@@ -20,14 +24,29 @@ namespace djv
             std::weak_ptr<App> app;
 
             std::shared_ptr<ui::Viewport> viewport;
+            models::SecondaryZoom zoom = models::SecondaryZoom::Fit;
+            ftk::V2I mainPos;
+            double mainZoom = 1.0;
+            bool mainFrame = true;
+            ftk::Size2I mainSize;
+            bool viewUpdating = false;
+            bool viewChanged = false;
 
             std::shared_ptr<ftk::Observer<std::shared_ptr<tl::Player> > > playerObserver;
+            std::shared_ptr<ftk::Observer<bool> > ditherObserver;
+            std::shared_ptr<ftk::Observer<ftk::ImageType> > colorBufferObserver;
+            std::shared_ptr<ftk::Observer<models::DisplayColor> > displayColorObserver;
+            std::shared_ptr<ftk::Observer<std::optional<tl::HDR_EOTF> > > hdrTransferObserver;
+            std::shared_ptr<ftk::Observer<models::SecondaryDisplay> > secondaryObserver;
+            std::shared_ptr<ftk::Observer<std::pair<ftk::V2I, double> > > viewPosZoomObserver;
         };
 
         void SecondaryWindow::_init(
             const std::shared_ptr<ftk::Context>& context,
             const std::shared_ptr<App>& app,
-            const std::shared_ptr<ftk::Window>& shared)
+            const std::shared_ptr<ftk::Window>& shared,
+            int screen,
+            const ftk::Size2I& size)
         {
             Window::_init(
                 context,
@@ -36,7 +55,8 @@ namespace djv
                     arg(app->getAppInfoModel()->getFullName()).
                     arg(app->getAppInfoModel()->getVersion()).
                     arg("Secondary"),
-                ftk::Size2I(1280, 960));
+                size,
+                screen);
             FTK_P();
 
             p.app = app;
@@ -59,6 +79,74 @@ namespace djv
                 {
                     _p->viewport->setPlayer(value);
                 });
+
+            p.ditherObserver = ftk::Observer<bool>::create(
+                app->getViewportModel()->observeDither(),
+                [this](bool value)
+                {
+                    setDither(value);
+                });
+
+            // The same buffer as the main window's: without it the window
+            // kept the default, eight bits on OpenGL ES and half float
+            // elsewhere, whatever the settings chose.
+            p.colorBufferObserver = ftk::Observer<ftk::ImageType>::create(
+                app->getViewportModel()->observeColorBuffer(),
+                [this](ftk::ImageType value)
+                {
+                    setBufferType(ftk::ImageType::RGBA_U8 == value ?
+                        ftk::WindowBufferType::U8 :
+                        ftk::WindowBufferType::F16);
+                });
+
+            // Its own display and view, when one is chosen for it in the
+            // Displays tool.
+            p.displayColorObserver = ftk::Observer<models::DisplayColor>::create(
+                app->getDisplaysModel()->observeSecondaryColor(),
+                [this](const models::DisplayColor& value)
+                {
+                    _p->viewport->setDisplayColor(value);
+                });
+
+            // And with it whether the picture is HDR: a PQ display for an
+            // HDR television beside an SDR desktop.
+            p.hdrTransferObserver = ftk::Observer<std::optional<tl::HDR_EOTF> >::create(
+                app->getDisplaysModel()->observeSecondaryHDRTransfer(),
+                [this](const std::optional<tl::HDR_EOTF>& value)
+                {
+                    _p->viewport->setHDRTransferOverride(value);
+                });
+
+            // How its view is zoomed, as chosen in the Displays tool.
+            p.secondaryObserver = ftk::Observer<models::SecondaryDisplay>::create(
+                app->getDisplaysModel()->observeSecondary(),
+                [this](const models::SecondaryDisplay& value)
+                {
+                    if (value.zoom != _p->zoom)
+                    {
+                        _p->zoom = value.zoom;
+                        _viewUpdate();
+                    }
+                });
+
+            // The window is an output: its view is the one chosen, to fit
+            // the picture or to follow the viewport, and the wheel or a
+            // drag here does not change it. Zoomed here, it stayed that way
+            // until the main viewport's next change took it back (#767).
+            p.viewPosZoomObserver = ftk::Observer<std::pair<ftk::V2I, double> >::create(
+                p.viewport->observeViewPosAndZoom(),
+                [this](const std::pair<ftk::V2I, double>&)
+                {
+                    FTK_P();
+                    // The mouse turns the fit off as it goes; a view set
+                    // from here, or fitted again by the viewport, does not.
+                    if (!p.viewUpdating && !p.viewport->hasFrameView())
+                    {
+                        // Put back at the next tick, not from here: the
+                        // viewport is part way through setting its view.
+                        p.viewChanged = true;
+                    }
+                });
         }
 
         SecondaryWindow::SecondaryWindow() :
@@ -74,10 +162,12 @@ namespace djv
         std::shared_ptr<SecondaryWindow> SecondaryWindow::create(
             const std::shared_ptr<ftk::Context>& context,
             const std::shared_ptr<App>& app,
-            const std::shared_ptr<ftk::Window>& shared)
+            const std::shared_ptr<ftk::Window>& shared,
+            int screen,
+            const ftk::Size2I& size)
         {
             auto out = std::shared_ptr<SecondaryWindow>(new SecondaryWindow);
-            out->_init(context, app, shared);
+            out->_init(context, app, shared, screen, size);
             return out;
         }
 
@@ -89,11 +179,62 @@ namespace djv
         void SecondaryWindow::setView(
             const ftk::V2I& pos,
             double zoom,
-            bool frame)
+            bool frame,
+            const ftk::Size2I& size)
         {
             FTK_P();
-            p.viewport->setViewPosAndZoom(pos, zoom);
-            p.viewport->setFrameView(frame);
+            p.mainPos = pos;
+            p.mainZoom = zoom;
+            p.mainFrame = frame;
+            p.mainSize = size;
+            _viewUpdate();
+        }
+
+        void SecondaryWindow::setGeometry(const ftk::Box2I& value)
+        {
+            ftk::Window::setGeometry(value);
+            // The viewport's view is worked out for this window's size.
+            _viewUpdate();
+        }
+
+        void SecondaryWindow::tickEvent(
+            bool parentsVisible,
+            bool parentsEnabled,
+            const ftk::TickEvent& event)
+        {
+            ftk::Window::tickEvent(parentsVisible, parentsEnabled, event);
+            FTK_P();
+            if (p.viewChanged)
+            {
+                p.viewChanged = false;
+                _viewUpdate();
+            }
+        }
+
+        void SecondaryWindow::_viewUpdate()
+        {
+            FTK_P();
+            if (!p.viewport)
+                return;
+            p.viewUpdating = true;
+            const models::OutputView view = models::getOutputView(
+                p.zoom,
+                p.mainPos,
+                p.mainZoom,
+                p.mainFrame,
+                p.mainSize,
+                p.viewport->getRenderSize(),
+                p.viewport->getGeometry().size());
+            if (view.frame)
+            {
+                p.viewport->setFrameView(true);
+            }
+            else
+            {
+                p.viewport->setViewPosAndZoom(view.pos, view.zoom);
+                p.viewport->setFrameView(false);
+            }
+            p.viewUpdating = false;
         }
 
         void SecondaryWindow::keyPressEvent(ftk::KeyEvent& event)
@@ -108,8 +249,18 @@ namespace djv
                 ftk::Key::Escape == event.key &&
                 0 == event.modifiers)
             {
+                // Filling a monitor, Escape gives a window back rather than
+                // closing it: the way out of full screen everywhere else.
                 event.accept = true;
-                close();
+                auto app = p.app.lock();
+                if (app && !app->getDisplaysModel()->getSecondary().monitor.empty())
+                {
+                    app->getDisplaysModel()->setSecondaryMonitor(std::string());
+                }
+                else
+                {
+                    close();
+                }
             }
             if (!event.accept)
             {

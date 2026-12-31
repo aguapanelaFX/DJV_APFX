@@ -287,39 +287,57 @@ namespace djv
                 p.guidesMenu->close();
                 return;
             }
-            const ui::Guides guides = app->observeGuides()->get();
-            std::weak_ptr<App> appWeak(app);
+            // The options of the View tool, which are saved with the
+            // settings.
+            auto viewportModel = app->getViewportModel();
+            const tl::ForegroundOptions options = viewportModel->getForegroundOptions();
+            std::weak_ptr<models::ViewportModel> modelWeak(viewportModel);
             p.guidesMenu = ftk::Menu::create(context);
-
-            const std::vector<std::pair<std::string, float> > masks =
+            auto add = [this, modelWeak](
+                const std::string& text,
+                bool checked,
+                const std::function<void(tl::ForegroundOptions&, bool)>& func)
             {
-                { "No mask", 0.F },
-                { "2.39 : 1", 2.39F },
-                { "2.35 : 1", 2.35F },
-                { "2.00 : 1", 2.F },
-                { "1.85 : 1", 1.85F },
-                { "16 : 9", 16.F / 9.F },
-                { "4 : 3", 4.F / 3.F },
-                { "1 : 1", 1.F },
-                { "9 : 16", 9.F / 16.F },
-                { "4 : 5", .8F }
-            };
-            for (const auto& mask : masks)
-            {
-                const float value = mask.second;
                 auto action = ftk::Action::create(
-                    mask.first,
-                    [appWeak, value](bool)
+                    text,
+                    [modelWeak, func](bool value)
                     {
-                        if (auto app = appWeak.lock())
+                        if (auto model = modelWeak.lock())
                         {
-                            auto g = app->observeGuides()->get();
-                            g.maskAspect = value;
-                            app->setGuides(g);
+                            auto options = model->getForegroundOptions();
+                            func(options, value);
+                            model->setForegroundOptions(options);
                         }
                     });
-                p.guidesMenu->addAction(action);
-                p.guidesMenu->setChecked(action, std::fabs(guides.maskAspect - value) < .001F);
+                _p->guidesMenu->addAction(action);
+                _p->guidesMenu->setChecked(action, checked);
+            };
+
+            const std::vector<std::pair<std::string, tl::AspectRatio> > masks =
+            {
+                { "2.39 : 1", tl::AspectRatio(2.39F) },
+                { "2.35 : 1", tl::AspectRatio(2.35F) },
+                { "2.00 : 1", tl::AspectRatio(2.F) },
+                { "1.85 : 1", tl::AspectRatio(1.85F) },
+                { "16 : 9", tl::AspectRatio(16.F, 9.F) },
+                { "4 : 3", tl::AspectRatio(4.F, 3.F) },
+                { "1 : 1", tl::AspectRatio(1.F, 1.F) },
+                { "9 : 16", tl::AspectRatio(9.F, 16.F) },
+                { "4 : 5", tl::AspectRatio(4.F, 5.F) }
+            };
+            add("No mask", !options.frameGuide.enabled,
+                [](tl::ForegroundOptions& o, bool) { o.frameGuide.enabled = false; });
+            for (const auto& mask : masks)
+            {
+                const tl::AspectRatio value = mask.second;
+                add(mask.first,
+                    options.frameGuide.enabled &&
+                    std::fabs(static_cast<float>(options.frameGuide.aspect) - static_cast<float>(value)) < .001F,
+                    [value](tl::ForegroundOptions& o, bool)
+                    {
+                        o.frameGuide.enabled = true;
+                        o.frameGuide.aspect = value;
+                    });
             }
             p.guidesMenu->addDivider();
             const std::vector<std::pair<std::string, float> > opacities =
@@ -331,40 +349,15 @@ namespace djv
             for (const auto& opacity : opacities)
             {
                 const float value = opacity.second;
-                auto action = ftk::Action::create(
-                    opacity.first,
-                    [appWeak, value](bool)
-                    {
-                        if (auto app = appWeak.lock())
-                        {
-                            auto g = app->observeGuides()->get();
-                            g.maskOpacity = value;
-                            app->setGuides(g);
-                        }
-                    });
-                p.guidesMenu->addAction(action);
-                p.guidesMenu->setChecked(action, std::fabs(guides.maskOpacity - value) < .001F);
+                add(opacity.first,
+                    std::fabs(options.frameGuide.maskOpacity - value) < .001F,
+                    [value](tl::ForegroundOptions& o, bool) { o.frameGuide.maskOpacity = value; });
             }
-            auto addToggle = [this, appWeak](const std::string& text, bool checked, bool ui::Guides::*member)
-            {
-                auto action = ftk::Action::create(
-                    text,
-                    [appWeak, member](bool value)
-                    {
-                        if (auto app = appWeak.lock())
-                        {
-                            auto g = app->observeGuides()->get();
-                            g.*member = value;
-                            app->setGuides(g);
-                        }
-                    });
-                _p->guidesMenu->addAction(action);
-                _p->guidesMenu->setChecked(action, checked);
-            };
-            addToggle("Mask line", guides.maskLine, &ui::Guides::maskLine);
             p.guidesMenu->addDivider();
-            addToggle("Action safe (90%)", guides.actionSafe, &ui::Guides::actionSafe);
-            addToggle("Title safe (80%)", guides.titleSafe, &ui::Guides::titleSafe);
+            add("Safe areas (action and title)", options.safeAreas.enabled,
+                [](tl::ForegroundOptions& o, bool value) { o.safeAreas.enabled = value; });
+            add("EXR data window", options.dataWindow.enabled,
+                [](tl::ForegroundOptions& o, bool value) { o.dataWindow.enabled = value; });
 
             p.guidesMenu->setCloseCallback(
                 [this]

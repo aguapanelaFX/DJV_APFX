@@ -3,10 +3,15 @@
 
 #include "djv-test.h"
 
+#include <djv/ModelsTest/AdjustmentsTest.h>
 #include <djv/ModelsTest/AnnotationsModelTest.h>
 #include <djv/ModelsTest/AudioModelTest.h>
 #include <djv/ModelsTest/ColorModelTest.h>
+#include <djv/ModelsTest/ColorTabsModelTest.h>
+#include <djv/ModelsTest/DisplaysModelTest.h>
 #include <djv/ModelsTest/FilesModelTest.h>
+#include <djv/ModelsTest/HUDTest.h>
+#include <djv/ModelsTest/InfoTest.h>
 #include <djv/ModelsTest/MarkersModelTest.h>
 #include <djv/ModelsTest/PlaylistTest.h>
 #include <djv/ModelsTest/ReviewTest.h>
@@ -15,7 +20,11 @@
 #include <djv/ModelsTest/SettingsModelTest.h>
 #include <djv/ModelsTest/ShellCommandTest.h>
 #include <djv/ModelsTest/StrokeTest.h>
+#include <djv/ModelsTest/ShuttleTest.h>
+#include <djv/ModelsTest/StatusTest.h>
+#include <djv/ModelsTest/WipeTest.h>
 #include <djv/ModelsTest/TimeUnitsModelTest.h>
+#include <djv/ModelsTest/ExportQueueTest.h>
 #include <djv/ModelsTest/ToolsModelTest.h>
 #include <djv/ModelsTest/ViewportModelTest.h>
 
@@ -62,10 +71,15 @@ namespace djv
             tl::init(context);
 
             // Models tests.
+            p.tests.push_back(models_tests::AdjustmentsTest::create(context));
             p.tests.push_back(models_tests::AnnotationsModelTest::create(context));
             p.tests.push_back(models_tests::AudioModelTest::create(context));
             p.tests.push_back(models_tests::ColorModelTest::create(context));
+            p.tests.push_back(models_tests::ColorTabsModelTest::create(context));
+            p.tests.push_back(models_tests::DisplaysModelTest::create(context));
             p.tests.push_back(models_tests::FilesModelTest::create(context));
+            p.tests.push_back(models_tests::HUDTest::create(context));
+            p.tests.push_back(models_tests::InfoTest::create(context));
             p.tests.push_back(models_tests::MarkersModelTest::create(context));
             p.tests.push_back(models_tests::PlaylistTest::create(context));
             p.tests.push_back(models_tests::ReviewTest::create(context));
@@ -74,7 +88,11 @@ namespace djv
             p.tests.push_back(models_tests::SettingsModelTest::create(context));
             p.tests.push_back(models_tests::ShellCommandTest::create(context));
             p.tests.push_back(models_tests::StrokeTest::create(context));
+            p.tests.push_back(models_tests::ShuttleTest::create(context));
+            p.tests.push_back(models_tests::StatusTest::create(context));
+            p.tests.push_back(models_tests::WipeTest::create(context));
             p.tests.push_back(models_tests::TimeUnitsModelTest::create(context));
+            p.tests.push_back(models_tests::ExportQueueTest::create(context));
             p.tests.push_back(models_tests::ToolsModelTest::create(context));
             p.tests.push_back(models_tests::ViewportModelTest::create(context));
         }

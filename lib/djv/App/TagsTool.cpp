@@ -6,11 +6,19 @@
 #include <djv/App/App.h>
 #include <djv/App/TagsModel.h>
 
+#include <djv/Models/ColorModel.h>
+#include <djv/Models/SettingsModel.h>
+
+#include <tlRender/Timeline/Player.h>
+#include <tlRender/UI/ThumbnailColors.h>
+#include <tlRender/UI/ThumbnailSystem.h>
+
 #include <ftk/UI/Action.h>
 #include <ftk/UI/ColorSwatch.h>
 #include <ftk/UI/FileBrowser.h>
 #include <ftk/UI/Menu.h>
 #include <ftk/UI/ComboBox.h>
+#include <ftk/UI/DialogSystem.h>
 #include <ftk/UI/Divider.h>
 #include <ftk/UI/IntEdit.h>
 #include <ftk/UI/Label.h>
@@ -21,6 +29,10 @@
 #include <ftk/Core/Context.h>
 #include <ftk/Core/Format.h>
 #include <ftk/Core/Path.h>
+
+#include <algorithm>
+#include <chrono>
+#include <map>
 
 namespace djv
 {
@@ -36,11 +48,157 @@ namespace djv
                     child->setParent(nullptr);
                 }
             }
+
+            //! The thumbnails read so far, by frame. The rows are made again
+            //! for every edit, and would otherwise flash.
+            typedef std::map<int64_t, std::shared_ptr<ftk::Image> > ThumbnailCache;
+
+            //! The middle frame of a segment, in the viewer's color.
+            class SegmentThumbnail : public ftk::IWidget
+            {
+                FTK_NON_COPYABLE(SegmentThumbnail);
+
+            protected:
+                SegmentThumbnail() = default;
+
+            public:
+                ~SegmentThumbnail()
+                {
+                    _cancel();
+                }
+
+                static std::shared_ptr<SegmentThumbnail> create(
+                    const std::shared_ptr<ftk::Context>& context,
+                    const ftk::Path& path,
+                    const OTIO_NS::RationalTime& time,
+                    const tl::IOOptions& ioOptions,
+                    const std::shared_ptr<ThumbnailCache>& cache,
+                    const std::shared_ptr<tl::ui::ThumbnailColors>& colors,
+                    const std::shared_ptr<IWidget>& parent)
+                {
+                    auto out = std::shared_ptr<SegmentThumbnail>(new SegmentThumbnail);
+                    out->_init(context, "djv::app::SegmentThumbnail", parent);
+                    out->_path = path;
+                    out->_time = time;
+                    out->_ioOptions = ioOptions;
+                    out->_cache = cache;
+                    out->_colors = colors;
+                    return out;
+                }
+
+                ftk::Size2I getSizeHint() const override
+                {
+                    return ftk::Size2I(_height * 16 / 9, _height);
+                }
+
+                void sizeHintEvent(const ftk::SizeHintEvent& event) override
+                {
+                    IWidget::sizeHintEvent(event);
+                    _height = static_cast<int>(36 * event.displayScale);
+                }
+
+                void tickEvent(
+                    bool parentsVisible,
+                    bool parentsEnabled,
+                    const ftk::TickEvent& event) override
+                {
+                    IWidget::tickEvent(parentsVisible, parentsEnabled, event);
+                    const int64_t frame = static_cast<int64_t>(_time.value());
+                    if (!isClipped() &&
+                        !_request.future.valid() &&
+                        _cache->find(frame) == _cache->end())
+                    {
+                        if (auto context = getContext())
+                        {
+                            _request = context->getSystem<tl::ui::ThumbnailSystem>()->getThumbnail(
+                                _path,
+                                _height,
+                                _time,
+                                _ioOptions);
+                        }
+                    }
+                    if (_request.future.valid() &&
+                        _request.future.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+                    {
+                        // Kept even when there is nothing, so it is asked
+                        // for once.
+                        (*_cache)[frame] = _request.future.get();
+                        _request = tl::ui::ThumbnailRequest();
+                        setDrawUpdate();
+                    }
+                }
+
+                void clipEvent(const ftk::Box2I& clipRect, bool clipped) override
+                {
+                    IWidget::clipEvent(clipRect, clipped);
+                    if (clipped)
+                    {
+                        _cancel();
+                    }
+                }
+
+                void drawEvent(const ftk::Box2I& drawRect, const ftk::DrawEvent& event) override
+                {
+                    IWidget::drawEvent(drawRect, event);
+                    const ftk::Box2I& g = getGeometry();
+                    event.render->drawRect(g, ftk::Color4F(0.F, 0.F, 0.F));
+                    const auto i = _cache->find(static_cast<int64_t>(_time.value()));
+                    if (i == _cache->end() || !i->second)
+                        return;
+                    const ftk::Size2I& size = i->second->getSize();
+                    const float w = size.w * i->second->getInfo().pixelAspectRatio;
+                    const float h = size.h;
+                    if (w <= 0.F || h <= 0.F)
+                        return;
+                    const float scale = std::min(g.w() / w, g.h() / h);
+                    const ftk::Size2I fit(w * scale, h * scale);
+                    ftk::ImageOptions imageOptions;
+                    imageOptions.cache = false;
+                    event.render->drawImage(
+                        _colors->get(i->second),
+                        ftk::Box2I(
+                            g.min.x + (g.w() - fit.w) / 2,
+                            g.min.y + (g.h() - fit.h) / 2,
+                            fit.w,
+                            fit.h),
+                        ftk::Color4F(1.F, 1.F, 1.F),
+                        imageOptions);
+                }
+
+            private:
+                void _cancel()
+                {
+                    if (_request.future.valid())
+                    {
+                        const uint64_t id = _request.id;
+                        _request = tl::ui::ThumbnailRequest();
+                        if (auto context = getContext())
+                        {
+                            if (auto system = context->getSystem<tl::ui::ThumbnailSystem>())
+                            {
+                                system->cancelRequests({ id });
+                            }
+                        }
+                    }
+                }
+
+                ftk::Path _path;
+                OTIO_NS::RationalTime _time;
+                tl::IOOptions _ioOptions;
+                std::shared_ptr<ThumbnailCache> _cache;
+                std::shared_ptr<tl::ui::ThumbnailColors> _colors;
+                tl::ui::ThumbnailRequest _request;
+                int _height = 36;
+            };
         }
 
         struct TagsTool::Private
         {
+            std::weak_ptr<App> app;
             std::shared_ptr<TagsModel> model;
+            int filter = -1;
+            std::shared_ptr<ThumbnailCache> thumbnails;
+            std::shared_ptr<tl::ui::ThumbnailColors> thumbnailColors;
             std::vector<Tag> tags;
             std::vector<Segment> segments;
             int selected = -1;
@@ -55,6 +213,12 @@ namespace djv
             std::shared_ptr<ftk::PushButton> markStartButton;
             std::shared_ptr<ftk::PushButton> markEndButton;
             std::shared_ptr<ftk::PushButton> clearMarkButton;
+            std::shared_ptr<ftk::Label> totalLabel;
+            std::shared_ptr<ftk::Label> errorLabel;
+            std::shared_ptr<ftk::ComboBox> filterComboBox;
+            std::shared_ptr<ftk::ToolButton> prevButton;
+            std::shared_ptr<ftk::ToolButton> nextButton;
+            std::shared_ptr<ftk::PushButton> loopButton;
             std::shared_ptr<ftk::VerticalLayout> segmentsLayout;
             std::shared_ptr<ftk::PushButton> nukeButton;
             std::shared_ptr<ftk::PushButton> solvfxButton;
@@ -66,6 +230,13 @@ namespace djv
             std::shared_ptr<ftk::Observer<std::vector<Tag> > > tagsObserver;
             std::shared_ptr<ftk::Observer<std::vector<Segment> > > segmentsObserver;
             std::shared_ptr<ftk::Observer<int> > selectedObserver;
+            std::shared_ptr<ftk::Observer<int> > filterObserver;
+            std::shared_ptr<ftk::Observer<bool> > loopObserver;
+            std::shared_ptr<ftk::Observer<std::string> > errorObserver;
+            std::shared_ptr<ftk::Observer<std::shared_ptr<tl::Player> > > playerObserver;
+            std::shared_ptr<ftk::Observer<tl::OCIOOptions> > ocioOptionsObserver;
+            std::shared_ptr<ftk::Observer<tl::LUTOptions> > lutOptionsObserver;
+            std::shared_ptr<ftk::Observer<std::map<std::string, std::string> > > fileColorSpacesObserver;
             std::shared_ptr<ftk::Observer<std::pair<int64_t, int64_t> > > rangeObserver;
             std::shared_ptr<ftk::Observer<SegmentMark> > markObserver;
             SegmentMark mark;
@@ -87,7 +258,16 @@ namespace djv
                 parent);
             FTK_P();
 
+            p.app = app;
             p.model = app->getTagsModel();
+            p.thumbnails = std::make_shared<ThumbnailCache>();
+            p.thumbnailColors = std::make_shared<tl::ui::ThumbnailColors>();
+            auto colorModel = app->getColorModel();
+            p.thumbnailColors->setOCIOInputResolver(
+                [colorModel](const std::string& path, const ftk::ImageTags& tags)
+                {
+                    return colorModel->resolveLayerInput(path, tags);
+                });
 
             auto layout = ftk::VerticalLayout::create(context);
             layout->setMarginRole(ftk::SizeRole::MarginSmall);
@@ -96,6 +276,8 @@ namespace djv
             ftk::Label::create(context, "Tags", layout);
             p.tagsLayout = ftk::VerticalLayout::create(context, layout);
             p.tagsLayout->setSpacingRole(ftk::SizeRole::SpacingTool);
+            p.totalLabel = ftk::Label::create(context, layout);
+            p.totalLabel->setTextRole(ftk::ColorRole::TextDisabled);
             auto hLayout = ftk::HorizontalLayout::create(context, layout);
             hLayout->setSpacingRole(ftk::SizeRole::SpacingSmall);
             p.newTagButton = ftk::PushButton::create(context, "New tag", hLayout);
@@ -112,16 +294,38 @@ namespace djv
             p.clearMarkButton = ftk::PushButton::create(context, "Clear", hLayout);
             p.clearMarkButton->setTooltip("Clear the mark and deselect the segment.");
             p.markLabel = ftk::Label::create(context, layout);
+            p.markLabel->setWrapToFit(true);
             auto help = ftk::Label::create(
                 context,
-                "Mark with [ and ], then press + on a tag.\n"
+                "Mark with [ and ], then press 1 to 9 for the tag.\n"
                 "Select a segment to edit it with [ and ].\n"
+                "Up and Down step between segments, / loops one.\n"
                 "I and O stay the normal in and out points.",
                 layout);
             help->setTextRole(ftk::ColorRole::TextDisabled);
+            help->setWrapToFit(true);
 
             ftk::Divider::create(context, ftk::Orientation::Vertical, layout);
-            ftk::Label::create(context, "Segments", layout);
+            p.errorLabel = ftk::Label::create(context, layout);
+            p.errorLabel->setWrapToFit(true);
+            hLayout = ftk::HorizontalLayout::create(context, layout);
+            hLayout->setSpacingRole(ftk::SizeRole::SpacingSmall);
+            ftk::Label::create(context, "Segments:", hLayout);
+            p.filterComboBox = ftk::ComboBox::create(context, hLayout);
+            p.filterComboBox->setHStretch(ftk::Stretch::Expanding);
+            p.filterComboBox->setTooltip(
+                "Show one tag, here and on the strip. The exports have every segment.");
+            p.prevButton = ftk::ToolButton::create(context, hLayout);
+            p.prevButton->setIcon("ArrowLeft");
+            p.prevButton->setTooltip("Previous segment (Up).");
+            p.nextButton = ftk::ToolButton::create(context, hLayout);
+            p.nextButton->setIcon("ArrowRight");
+            p.nextButton->setTooltip("Next segment (Down).");
+            p.loopButton = ftk::PushButton::create(context, "Loop", hLayout);
+            p.loopButton->setCheckable(true);
+            p.loopButton->setTooltip(
+                "Loop the selected segment (/). Turning it off puts the in and "
+                "out points back.");
             p.segmentsLayout = ftk::VerticalLayout::create(context, layout);
             p.segmentsLayout->setSpacingRole(ftk::SizeRole::SpacingTool);
 
@@ -141,6 +345,7 @@ namespace djv
             p.xmlButton = ftk::PushButton::create(context, "Export XML", hLayout);
             p.xmlButton->setTooltip("Final Cut Pro 7 XML for Premiere and Resolve, as cuts or markers.");
             p.exportLabel = ftk::Label::create(context, layout);
+            p.exportLabel->setWrapToFit(true);
 
             _setWidget(layout);
 
@@ -247,6 +452,91 @@ namespace djv
                         });
                 });
 
+            p.filterComboBox->setIndexCallback(
+                [modelWeak](int value)
+                {
+                    if (auto model = modelWeak.lock())
+                        model->setFilter(value - 1);
+                });
+            p.prevButton->setClickedCallback(
+                [modelWeak]
+                {
+                    if (auto model = modelWeak.lock())
+                        model->step(false);
+                });
+            p.nextButton->setClickedCallback(
+                [modelWeak]
+                {
+                    if (auto model = modelWeak.lock())
+                        model->step(true);
+                });
+            p.loopButton->setCheckedCallback(
+                [this, modelWeak](bool value)
+                {
+                    if (auto model = modelWeak.lock())
+                    {
+                        if (!model->setLoop(value))
+                        {
+                            _p->loopButton->setChecked(false);
+                        }
+                    }
+                });
+            p.loopObserver = ftk::Observer<bool>::create(
+                p.model->observeLoop(),
+                [this](bool value)
+                {
+                    _p->loopButton->setChecked(value);
+                });
+            p.filterObserver = ftk::Observer<int>::create(
+                p.model->observeFilter(),
+                [this](int value)
+                {
+                    _p->filter = value;
+                    _p->segmentsRebuild = true;
+                });
+            p.errorObserver = ftk::Observer<std::string>::create(
+                p.model->observeError(),
+                [this](const std::string& value)
+                {
+                    _p->errorLabel->setText(value);
+                    _p->errorLabel->setVisible(!value.empty());
+                });
+            p.playerObserver = ftk::Observer<std::shared_ptr<tl::Player> >::create(
+                app->observePlayer(),
+                [this](const std::shared_ptr<tl::Player>&)
+                {
+                    // Another file, another set of pictures.
+                    _p->thumbnails = std::make_shared<ThumbnailCache>();
+                    _p->segmentsRebuild = true;
+                });
+            p.ocioOptionsObserver = ftk::Observer<tl::OCIOOptions>::create(
+                colorModel->observeOCIOOptions(),
+                [this](const tl::OCIOOptions& value)
+                {
+                    _p->thumbnailColors->setOCIOOptions(value);
+                    _p->segmentsRebuild = true;
+                });
+            p.lutOptionsObserver = ftk::Observer<tl::LUTOptions>::create(
+                colorModel->observeLUTOptions(),
+                [this](const tl::LUTOptions& value)
+                {
+                    _p->thumbnailColors->setLUTOptions(value);
+                    _p->segmentsRebuild = true;
+                });
+            p.fileColorSpacesObserver = ftk::Observer<std::map<std::string, std::string> >::create(
+                colorModel->observeFileColorSpaces(),
+                [this, colorModel](const std::map<std::string, std::string>&)
+                {
+                    // The colors are kept per picture; setting the resolver
+                    // again has them made again.
+                    _p->thumbnailColors->setOCIOInputResolver(
+                        [colorModel](const std::string& path, const ftk::ImageTags& tags)
+                        {
+                            return colorModel->resolveLayerInput(path, tags);
+                        });
+                    _p->segmentsRebuild = true;
+                });
+
             p.tagsObserver = ftk::Observer<std::vector<Tag> >::create(
                 p.model->observeTags(),
                 [this](const std::vector<Tag>& value)
@@ -260,6 +550,8 @@ namespace djv
                 [this](const std::vector<Segment>& value)
                 {
                     _p->segments = value;
+                    // The tags have their totals.
+                    _p->tagsRebuild = true;
                     _p->segmentsRebuild = true;
                 });
             p.selectedObserver = ftk::Observer<int>::create(
@@ -400,7 +692,7 @@ namespace djv
             }
             else if (p.mark.hasStart)
             {
-                text = ftk::Format("Marked {0} - {1} ({2} frames): press + on a tag").
+                text = ftk::Format("Marked {0} - {1} ({2} frames): press 1 to 9 for the tag").
                     arg(std::to_string(p.mark.start)).
                     arg(std::to_string(p.mark.end)).
                     arg(std::to_string(p.mark.end - p.mark.start + 1)).str();
@@ -426,6 +718,13 @@ namespace djv
                 const Tag tag = p.tags[i];
                 auto row = ftk::HorizontalLayout::create(context, p.tagsLayout);
                 row->setSpacingRole(ftk::SizeRole::SpacingSmall);
+
+                auto numberLabel = ftk::Label::create(
+                    context,
+                    i < 9 ? std::to_string(index + 1) : std::string(" "),
+                    row);
+                numberLabel->setTextRole(ftk::ColorRole::TextDisabled);
+                numberLabel->setTooltip("The key that adds the marked range to this tag.");
 
                 auto swatch = ftk::ColorSwatch::create(context, row);
                 swatch->setColor(tag.color);
@@ -457,9 +756,29 @@ namespace djv
                         }
                     });
 
+                int shots = 0;
+                int64_t frames = 0;
+                for (const auto& segment : p.segments)
+                {
+                    if (segment.tag == index)
+                    {
+                        ++shots;
+                        frames += segment.end - segment.start + 1;
+                    }
+                }
+                auto totalLabel = ftk::Label::create(
+                    context,
+                    ftk::Format("{0} / {1} fr").arg(shots).arg(std::to_string(frames)).str(),
+                    row);
+                totalLabel->setTextRole(ftk::ColorRole::TextDisabled);
+                totalLabel->setTooltip("Shots and frames with this tag.");
+
                 auto addButton = ftk::ToolButton::create(context, row);
                 addButton->setIcon("AddSmall");
-                addButton->setTooltip("Add the marked range to this tag.");
+                addButton->setTooltip(
+                    i < 9 ?
+                        ftk::Format("Add the marked range to this tag ({0}).").arg(index + 1).str() :
+                        std::string("Add the marked range to this tag."));
                 addButton->setClickedCallback(
                     [modelWeak, index]
                     {
@@ -471,12 +790,45 @@ namespace djv
                 removeButton->setIcon("CloseSmall");
                 removeButton->setTooltip("Remove the tag and its segments.");
                 removeButton->setClickedCallback(
-                    [modelWeak, index]
+                    [this, modelWeak, index, shots, tag]
                     {
-                        if (auto model = modelWeak.lock())
+                        auto model = modelWeak.lock();
+                        if (!model)
+                            return;
+                        if (0 == shots)
+                        {
                             model->removeTag(index);
+                            return;
+                        }
+                        // It takes the segments with it.
+                        if (auto context = getContext())
+                        {
+                            context->getSystem<ftk::DialogSystem>()->confirm(
+                                "Remove Tag",
+                                ftk::Format("Remove \"{0}\" and its {1} segments?").
+                                    arg(tag.name).
+                                    arg(shots),
+                                getWindow(),
+                                [modelWeak, index](bool value)
+                                {
+                                    auto model = modelWeak.lock();
+                                    if (value && model)
+                                    {
+                                        model->removeTag(index);
+                                    }
+                                },
+                                "Remove");
+                        }
                     });
             }
+            int64_t frames = 0;
+            for (const auto& segment : p.segments)
+            {
+                frames += segment.end - segment.start + 1;
+            }
+            p.totalLabel->setText(ftk::Format("Total: {0} shots, {1} frames").
+                arg(static_cast<int>(p.segments.size())).
+                arg(std::to_string(frames)));
         }
 
         void TagsTool::_segmentsRebuild()
@@ -491,11 +843,41 @@ namespace djv
             {
                 tagNames.push_back(tag.name);
             }
+            std::vector<std::string> filterNames = { "All tags" };
+            filterNames.insert(filterNames.end(), tagNames.begin(), tagNames.end());
+            p.filterComboBox->setItems(filterNames);
+            p.filterComboBox->setCurrentIndex(p.filter + 1);
+
+            auto app = p.app.lock();
+            auto player = app ? app->observePlayer()->get() : nullptr;
+            const tl::IOOptions ioOptions = app ?
+                app->getSettingsModel()->getIOOptions() :
+                tl::IOOptions();
+            p.thumbnailColors->prune();
+
             std::weak_ptr<TagsModel> modelWeak(p.model);
+            bool first = true;
             for (size_t i = 0; i < p.segments.size(); ++i)
             {
                 const int index = static_cast<int>(i);
                 const Segment segment = p.segments[i];
+                if (p.filter >= 0 && segment.tag != p.filter)
+                    continue;
+                if (!first)
+                {
+                    ftk::Divider::create(context, ftk::Orientation::Vertical, p.segmentsLayout);
+                }
+                first = false;
+                // The edits name the segment rather than its place, and
+                // change only their own value: moving a start puts the list
+                // in another order, and one row can have two edits end at
+                // once.
+                const uint64_t id = segment.id;
+                auto edit = [modelWeak, id](const std::function<void(Segment&)>& func)
+                {
+                    if (auto model = modelWeak.lock())
+                        model->editSegment(id, func);
+                };
                 auto box = ftk::VerticalLayout::create(context, p.segmentsLayout);
                 box->setSpacingRole(ftk::SizeRole::SpacingTool);
 
@@ -527,72 +909,69 @@ namespace djv
                 nameEdit->setText(segment.name);
                 nameEdit->setCallbackOnFocusLost(true);
                 nameEdit->setCallback(
-                    [modelWeak, index, segment](const std::string& value)
+                    [edit](const std::string& value)
                     {
-                        if (auto model = modelWeak.lock())
-                        {
-                            Segment s = segment;
-                            s.name = value;
-                            model->setSegment(index, s);
-                        }
+                        edit([value](Segment& s) { s.name = value; });
                     });
 
                 auto tagComboBox = ftk::ComboBox::create(context, tagNames, row);
                 tagComboBox->setCurrentIndex(segment.tag);
                 tagComboBox->setTooltip("The segment's tag.");
                 tagComboBox->setIndexCallback(
-                    [modelWeak, index, segment](int value)
+                    [edit](int value)
                     {
-                        if (auto model = modelWeak.lock())
-                        {
-                            Segment s = segment;
-                            s.tag = value;
-                            model->setSegment(index, s);
-                        }
+                        edit([value](Segment& s) { s.tag = value; });
                     });
 
                 auto removeButton = ftk::ToolButton::create(context, row);
                 removeButton->setIcon("CloseSmall");
                 removeButton->setTooltip("Remove the segment.");
                 removeButton->setClickedCallback(
-                    [modelWeak, index]
+                    [modelWeak, id]
                     {
                         if (auto model = modelWeak.lock())
-                            model->removeSegment(index);
+                            model->removeSegmentID(id);
                     });
 
                 // Line 2: frames.
                 row = ftk::HorizontalLayout::create(context, box);
                 row->setSpacingRole(ftk::SizeRole::SpacingSmall);
                 row->setMarginRole(ftk::SizeRole::None);
+                if (player)
+                {
+                    SegmentThumbnail::create(
+                        context,
+                        player->getPath(),
+                        OTIO_NS::RationalTime(
+                            static_cast<double>(segment.start + (segment.end - segment.start) / 2),
+                            p.model->getRate()),
+                        ioOptions,
+                        p.thumbnails,
+                        p.thumbnailColors,
+                        row);
+                }
                 auto startEdit = ftk::IntEdit::create(context, row);
+                // Wide enough for frames counted from timecode.
+                startEdit->setFormat("0000000");
                 startEdit->setRange(static_cast<int>(p.range.first), static_cast<int>(p.range.second));
                 startEdit->setValue(static_cast<int>(segment.start));
                 startEdit->setTooltip("First frame.");
                 startEdit->setCallback(
-                    [modelWeak, index, segment](int value)
+                    [edit](int value)
                     {
-                        if (auto model = modelWeak.lock())
-                        {
-                            Segment s = segment;
-                            s.start = value;
-                            model->setSegment(index, s);
-                        }
+                        edit([value](Segment& s) { s.start = value; });
                     });
                 ftk::Label::create(context, "-", row);
                 auto endEdit = ftk::IntEdit::create(context, row);
+                // Wide enough for frames counted from timecode.
+                endEdit->setFormat("0000000");
                 endEdit->setRange(static_cast<int>(p.range.first), static_cast<int>(p.range.second));
                 endEdit->setValue(static_cast<int>(segment.end));
                 endEdit->setTooltip("Last frame.");
                 endEdit->setCallback(
-                    [modelWeak, index, segment](int value)
+                    [edit](int value)
                     {
-                        if (auto model = modelWeak.lock())
-                        {
-                            Segment s = segment;
-                            s.end = value;
-                            model->setSegment(index, s);
-                        }
+                        edit([value](Segment& s) { s.end = value; });
                     });
                 auto lengthLabel = ftk::Label::create(
                     context,
@@ -607,20 +986,11 @@ namespace djv
                 noteEdit->setTooltip("Note, exported to Nuke, SOLVFX, the EDL and the XML.");
                 noteEdit->setCallbackOnFocusLost(true);
                 noteEdit->setCallback(
-                    [modelWeak, index, segment](const std::string& value)
+                    [edit](const std::string& value)
                     {
-                        if (auto model = modelWeak.lock())
-                        {
-                            Segment s = segment;
-                            s.note = value;
-                            model->setSegment(index, s);
-                        }
+                        edit([value](Segment& s) { s.note = value; });
                     });
 
-                if (i + 1 < p.segments.size())
-                {
-                    ftk::Divider::create(context, ftk::Orientation::Vertical, p.segmentsLayout);
-                }
             }
             p.nukeButton->setEnabled(!p.segments.empty());
             p.solvfxButton->setEnabled(!p.segments.empty());

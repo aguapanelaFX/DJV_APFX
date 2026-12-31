@@ -3,6 +3,8 @@
 
 #include <djv/UI/ViewWidgets.h>
 
+#include <djv/UI/Tooltips.h>
+
 #include <djv/Models/ViewportModel.h>
 
 #include <ftk/UI/Bellows.h>
@@ -11,7 +13,6 @@
 #include <ftk/UI/ColorSwatch.h>
 #include <ftk/UI/ComboBox.h>
 #include <ftk/UI/DoubleEdit.h>
-#include <ftk/UI/FloatEdit.h>
 #include <ftk/UI/FloatEditSlider.h>
 #include <ftk/UI/FormLayout.h>
 #include <ftk/UI/GridLayout.h>
@@ -25,6 +26,7 @@
 #include <ftk/UI/RowLayout.h>
 #include <ftk/UI/ScreenshotTag.h>
 #include <ftk/UI/ScrollWidget.h>
+#include <ftk/GL/Init.h>
 #include <tlRender/UI/Viewport.h>
 #include <ftk/Core/Assert.h>
 #include <ftk/Core/Format.h>
@@ -35,6 +37,23 @@ namespace djv
 {
     namespace ui
     {
+        namespace
+        {
+            //! An aspect ratio typed as a ratio, "16:9", or as a number,
+            //! "2.39": the aspect ratio and frame guide sections both take
+            //! one, and keep it as typed. A ratio is replaced rather than
+            //! edited, so the text is selected when the field is.
+            std::shared_ptr<ftk::LineEdit> createRatioEdit(
+                const std::shared_ptr<ftk::Context>& context)
+            {
+                auto out = ftk::LineEdit::create(context);
+                out->setFormat("0.00:0");
+                out->setSelectAllOnFocus(true);
+                out->getModel()->setRegex("[0-9\\.\\: ]*");
+                return out;
+            }
+        }
+
         struct ViewOptionsWidget::Private
         {
             std::vector<ftk::ImageType> colorBuffers;
@@ -48,11 +67,13 @@ namespace djv
             std::shared_ptr<ftk::ComboBox> videoLevelsComboBox;
             std::shared_ptr<ftk::ComboBox> alphaBlendComboBox;
             std::shared_ptr<ftk::ComboBox> colorBufferComboBox;
+            std::shared_ptr<ftk::CheckBox> ditherCheckBox;
             std::shared_ptr<ftk::FormLayout> layout;
 
             std::shared_ptr<ftk::Observer<ftk::ImageOptions> > imageOptionsObserver;
             std::shared_ptr<ftk::Observer<tl::DisplayOptions> > displayOptionsObserver;
             std::shared_ptr<ftk::Observer<ftk::ImageType> > colorBufferObserver;
+            std::shared_ptr<ftk::Observer<bool> > ditherObserver;
         };
 
         void ViewOptionsWidget::_init(
@@ -116,6 +137,10 @@ namespace djv
             p.colorBufferComboBox->setHStretch(ftk::Stretch::Expanding);
             ftk::setScreenshotTag(p.colorBufferComboBox, "View.Options.ColorBuffer");
 
+            p.ditherCheckBox = ftk::CheckBox::create(context);
+            p.ditherCheckBox->setTooltip(tooltip("View/Dither"));
+            ftk::setScreenshotTag(p.ditherCheckBox, "View.Options.Dither");
+
             p.layout = ftk::FormLayout::create(context);
             _setWidget(p.layout);
             p.layout->setMarginRole(ftk::SizeRole::Margin);
@@ -128,6 +153,7 @@ namespace djv
             p.layout->addRow("Video levels:", p.videoLevelsComboBox);
             p.layout->addRow("Alpha blend:", p.alphaBlendComboBox);
             p.layout->addRow("Color buffer:", p.colorBufferComboBox);
+            p.layout->addRow("Dither:", p.ditherCheckBox);
 
             p.imageOptionsObserver = ftk::Observer<ftk::ImageOptions>::create(
                 viewportModel->observeImageOptions(),
@@ -163,6 +189,19 @@ namespace djv
                         index = i - p.colorBuffers.begin();
                     }
                     _p->colorBufferComboBox->setCurrentIndex(index);
+                });
+
+            p.ditherObserver = ftk::Observer<bool>::create(
+                viewportModel->observeDither(),
+                [this](bool value)
+                {
+                    _p->ditherCheckBox->setChecked(value);
+                });
+
+            p.ditherCheckBox->setCheckedCallback(
+                [viewportModel](bool value)
+                {
+                    viewportModel->setDither(value);
                 });
 
             p.channelsComboBox->setIndexCallback(
@@ -273,9 +312,7 @@ namespace djv
             ftk::IContainer::_init(context, "djv::app::AspectRatioWidget", parent);
             FTK_P();
 
-            p.edit = ftk::LineEdit::create(context);
-            p.edit->setFormat("0.00:0");
-            p.edit->getModel()->setRegex("[0-9\\.\\:]*");
+            p.edit = createRatioEdit(context);
 
             // The full names here: the type's own labels are what settings
             // and reviews save, so they stay short (#940, #941). In the
@@ -288,10 +325,7 @@ namespace djv
             FTK_ASSERT(typeLabels.size() == static_cast<size_t>(tl::AspectRatioType::Count));
             p.typeComboBox = ftk::ComboBox::create(context, typeLabels);
             p.typeComboBox->setHStretch(ftk::Stretch::Expanding);
-            p.typeComboBox->setTooltip(
-                "Pixel aspect ratio: the shape of a pixel, applied to the\n"
-                "stored resolution. Also called the lens squeeze factor.\n"
-                "Display aspect ratio: the finished shape of the image.");
+            p.typeComboBox->setTooltip(tooltip("View/AspectRatioType"));
 
             p.layout = ftk::HorizontalLayout::create(context);
             _setWidget(p.layout);
@@ -305,19 +339,9 @@ namespace djv
                 [this](const std::string value)
                 {
                     FTK_P();
-                    const auto split = ftk::split(value, ':');
-                    if (1 == split.size())
-                    {
-                        p.value.value.num = std::atof(split[0].c_str());
-                        p.value.value.den = 1.F;
-                    }
-                    else if (2 == split.size())
-                    {
-                        p.value.value.num = std::atof(split[0].c_str());
-                        p.value.value.den = std::atof(split[1].c_str());
-                    }
+                    const bool valid = tl::parseAspectRatio(value, p.value.value);
                     _widgetUpdate();
-                    if (p.callback)
+                    if (valid && p.callback)
                     {
                         p.callback(p.value);
                     }
@@ -671,7 +695,7 @@ namespace djv
             FTK_P();
 
             p.enabledCheckBox = ftk::CheckBox::create(context);
-            p.enabledCheckBox->setTooltip("Toggle whether the outline is enabled.");
+            p.enabledCheckBox->setTooltip(tooltip("View/Outline"));
             ftk::setScreenshotTag(p.enabledCheckBox, "View.Outline.Enabled");
 
             p.lineWidthSlider = ftk::IntEditSlider::create(context);
@@ -774,7 +798,7 @@ namespace djv
             FTK_P();
 
             p.enabledCheckBox = ftk::CheckBox::create(context);
-            p.enabledCheckBox->setTooltip("Toggle whether the grid is enabled.");
+            p.enabledCheckBox->setTooltip(tooltip("View/Grid"));
             ftk::setScreenshotTag(p.enabledCheckBox, "View.Grid.Enabled");
 
             p.cellModeComboBox = ftk::ComboBox::create(context, tl::getGridCellModeLabels());
@@ -969,7 +993,7 @@ namespace djv
             FTK_P();
 
             p.enabledCheckBox = ftk::CheckBox::create(context);
-            p.enabledCheckBox->setTooltip("Toggle whether the center marker is enabled.");
+            p.enabledCheckBox->setTooltip(tooltip("View/CenterMarker"));
             ftk::setScreenshotTag(p.enabledCheckBox, "View.CenterMarker.Enabled");
 
             p.sizeEdit = ftk::IntEditSlider::create(context);
@@ -1059,6 +1083,365 @@ namespace djv
             return _p->enabledCheckBox;
         }
 
+        struct ViewDataWindowWidget::Private
+        {
+            std::shared_ptr<ftk::CheckBox> enabledCheckBox;
+            std::shared_ptr<ftk::IntEditSlider> lineWidthEdit;
+            std::shared_ptr<ftk::ColorSwatch> colorSwatch;
+            std::shared_ptr<ftk::FormLayout> layout;
+
+            std::shared_ptr<ftk::Observer<tl::ForegroundOptions> > optionsObservers;
+        };
+
+        void ViewDataWindowWidget::_init(
+            const std::shared_ptr<ftk::Context>& context,
+            const std::shared_ptr<models::ViewportModel>& viewportModel,
+            const std::shared_ptr<ftk::IWidget>& parent)
+        {
+            ftk::IContainer::_init(context, "djv::app::ViewDataWindowWidget", parent);
+            FTK_P();
+
+            p.enabledCheckBox = ftk::CheckBox::create(context);
+            p.enabledCheckBox->setTooltip(tooltip("View/DataWindow"));
+            ftk::setScreenshotTag(p.enabledCheckBox, "View.DataWindow.Enabled");
+
+            p.lineWidthEdit = ftk::IntEditSlider::create(context);
+            p.lineWidthEdit->setRange(1, 10);
+            ftk::setScreenshotTag(p.lineWidthEdit, "View.DataWindow.LineWidth");
+
+            p.colorSwatch = ftk::ColorSwatch::create(context);
+            p.colorSwatch->setEditable(true);
+            p.colorSwatch->setHAlign(ftk::HAlign::Left);
+            ftk::setScreenshotTag(p.colorSwatch, "View.DataWindow.Color");
+
+            p.layout = ftk::FormLayout::create(context);
+            _setWidget(p.layout);
+            p.layout->setMarginRole(ftk::SizeRole::Margin);
+            p.layout->setSpacingRole(ftk::SizeRole::SpacingSmall);
+            p.layout->addRow("Line width:", p.lineWidthEdit);
+            p.layout->addRow("Color:", p.colorSwatch);
+
+            p.optionsObservers = ftk::Observer<tl::ForegroundOptions>::create(
+                viewportModel->observeForegroundOptions(),
+                [this](const tl::ForegroundOptions& value)
+                {
+                    FTK_P();
+                    p.enabledCheckBox->setChecked(value.dataWindow.enabled);
+                    p.lineWidthEdit->setValue(value.dataWindow.lineWidth);
+                    p.colorSwatch->setColor(value.dataWindow.color);
+                });
+
+            p.enabledCheckBox->setCheckedCallback(
+                [viewportModel](bool value)
+                {
+                    auto options = viewportModel->getForegroundOptions();
+                    options.dataWindow.enabled = value;
+                    viewportModel->setForegroundOptions(options);
+                });
+
+            p.lineWidthEdit->setCallback(
+                [viewportModel](int value)
+                {
+                    auto options = viewportModel->getForegroundOptions();
+                    options.dataWindow.lineWidth = value;
+                    viewportModel->setForegroundOptions(options);
+                });
+
+            p.colorSwatch->setCallback(
+                [viewportModel](const ftk::Color4F& value)
+                {
+                    auto options = viewportModel->getForegroundOptions();
+                    options.dataWindow.color = value;
+                    viewportModel->setForegroundOptions(options);
+                });
+        }
+
+        ViewDataWindowWidget::ViewDataWindowWidget() :
+            _p(new Private)
+        {}
+
+        ViewDataWindowWidget::~ViewDataWindowWidget()
+        {}
+
+        std::shared_ptr<ViewDataWindowWidget> ViewDataWindowWidget::create(
+            const std::shared_ptr<ftk::Context>& context,
+            const std::shared_ptr<models::ViewportModel>& viewportModel,
+            const std::shared_ptr<IWidget>& parent)
+        {
+            auto out = std::shared_ptr<ViewDataWindowWidget>(new ViewDataWindowWidget);
+            out->_init(context, viewportModel, parent);
+            return out;
+        }
+
+        std::shared_ptr<ftk::CheckBox> ViewDataWindowWidget::getEnabledCheckBox() const
+        {
+            return _p->enabledCheckBox;
+        }
+
+        struct ViewFrameGuideWidget::Private
+        {
+            std::shared_ptr<ftk::CheckBox> enabledCheckBox;
+            tl::AspectRatio aspect;
+            std::shared_ptr<ftk::LineEdit> aspectEdit;
+            std::shared_ptr<ftk::FloatEditSlider> maskEdit;
+            std::shared_ptr<ftk::IntEditSlider> lineWidthEdit;
+            std::shared_ptr<ftk::ColorSwatch> colorSwatch;
+            std::shared_ptr<ftk::FormLayout> layout;
+
+            std::shared_ptr<ftk::Observer<tl::ForegroundOptions> > optionsObservers;
+        };
+
+        void ViewFrameGuideWidget::_init(
+            const std::shared_ptr<ftk::Context>& context,
+            const std::shared_ptr<models::ViewportModel>& viewportModel,
+            const std::shared_ptr<ftk::IWidget>& parent)
+        {
+            ftk::IContainer::_init(context, "djv::app::ViewFrameGuideWidget", parent);
+            FTK_P();
+
+            p.enabledCheckBox = ftk::CheckBox::create(context);
+            p.enabledCheckBox->setTooltip(tooltip("View/FrameGuide"));
+            ftk::setScreenshotTag(p.enabledCheckBox, "View.FrameGuide.Enabled");
+
+            p.aspectEdit = createRatioEdit(context);
+            p.aspectEdit->setHStretch(ftk::Stretch::Expanding);
+            p.aspectEdit->setTooltip(tooltip("View/FrameGuideAspect"));
+            ftk::setScreenshotTag(p.aspectEdit, "View.FrameGuide.Aspect");
+            p.maskEdit = ftk::FloatEditSlider::create(context);
+            p.maskEdit->setRange(0.F, 1.F);
+            p.maskEdit->setDefault(.85F);
+            p.maskEdit->setTooltip(tooltip("View/FrameGuideMask"));
+            ftk::setScreenshotTag(p.maskEdit, "View.FrameGuide.Mask");
+
+            p.lineWidthEdit = ftk::IntEditSlider::create(context);
+            p.lineWidthEdit->setRange(1, 10);
+            ftk::setScreenshotTag(p.lineWidthEdit, "View.FrameGuide.LineWidth");
+
+            p.colorSwatch = ftk::ColorSwatch::create(context);
+            p.colorSwatch->setEditable(true);
+            p.colorSwatch->setHAlign(ftk::HAlign::Left);
+            ftk::setScreenshotTag(p.colorSwatch, "View.FrameGuide.Color");
+
+            p.layout = ftk::FormLayout::create(context);
+            _setWidget(p.layout);
+            p.layout->setMarginRole(ftk::SizeRole::Margin);
+            p.layout->setSpacingRole(ftk::SizeRole::SpacingSmall);
+            p.layout->addRow("Aspect:", p.aspectEdit);
+            p.layout->addRow("Mask:", p.maskEdit);
+            p.layout->addRow("Line width:", p.lineWidthEdit);
+            p.layout->addRow("Color:", p.colorSwatch);
+
+            p.optionsObservers = ftk::Observer<tl::ForegroundOptions>::create(
+                viewportModel->observeForegroundOptions(),
+                [this](const tl::ForegroundOptions& value)
+                {
+                    FTK_P();
+                    p.enabledCheckBox->setChecked(value.frameGuide.enabled);
+                    p.aspect = value.frameGuide.aspect;
+                    p.aspectEdit->setText(tl::getLabel(p.aspect));
+                    p.maskEdit->setValue(value.frameGuide.maskOpacity);
+                    p.lineWidthEdit->setValue(value.frameGuide.lineWidth);
+                    p.colorSwatch->setColor(value.frameGuide.color);
+                });
+
+            p.enabledCheckBox->setCheckedCallback(
+                [viewportModel](bool value)
+                {
+                    auto options = viewportModel->getForegroundOptions();
+                    options.frameGuide.enabled = value;
+                    viewportModel->setForegroundOptions(options);
+                });
+
+            p.aspectEdit->setCallback(
+                [this, viewportModel](const std::string& value)
+                {
+                    FTK_P();
+                    tl::AspectRatio aspect = p.aspect;
+                    if (tl::parseAspectRatio(value, aspect))
+                    {
+                        auto options = viewportModel->getForegroundOptions();
+                        options.frameGuide.aspect = aspect;
+                        viewportModel->setForegroundOptions(options);
+                    }
+                    // Not a ratio: back to the one there was.
+                    p.aspectEdit->setText(tl::getLabel(p.aspect));
+                });
+
+            p.maskEdit->setCallback(
+                [viewportModel](float value)
+                {
+                    auto options = viewportModel->getForegroundOptions();
+                    options.frameGuide.maskOpacity = value;
+                    viewportModel->setForegroundOptions(options);
+                });
+
+            p.lineWidthEdit->setCallback(
+                [viewportModel](int value)
+                {
+                    auto options = viewportModel->getForegroundOptions();
+                    options.frameGuide.lineWidth = value;
+                    viewportModel->setForegroundOptions(options);
+                });
+
+            p.colorSwatch->setCallback(
+                [viewportModel](const ftk::Color4F& value)
+                {
+                    auto options = viewportModel->getForegroundOptions();
+                    options.frameGuide.color = value;
+                    viewportModel->setForegroundOptions(options);
+                });
+        }
+
+        ViewFrameGuideWidget::ViewFrameGuideWidget() :
+            _p(new Private)
+        {}
+
+        ViewFrameGuideWidget::~ViewFrameGuideWidget()
+        {}
+
+        std::shared_ptr<ViewFrameGuideWidget> ViewFrameGuideWidget::create(
+            const std::shared_ptr<ftk::Context>& context,
+            const std::shared_ptr<models::ViewportModel>& viewportModel,
+            const std::shared_ptr<IWidget>& parent)
+        {
+            auto out = std::shared_ptr<ViewFrameGuideWidget>(new ViewFrameGuideWidget);
+            out->_init(context, viewportModel, parent);
+            return out;
+        }
+
+        std::shared_ptr<ftk::CheckBox> ViewFrameGuideWidget::getEnabledCheckBox() const
+        {
+            return _p->enabledCheckBox;
+        }
+
+        struct ViewSafeAreasWidget::Private
+        {
+            std::shared_ptr<ftk::CheckBox> enabledCheckBox;
+            std::shared_ptr<ftk::FloatEditSlider> actionEdit;
+            std::shared_ptr<ftk::FloatEditSlider> titleEdit;
+            std::shared_ptr<ftk::IntEditSlider> lineWidthEdit;
+            std::shared_ptr<ftk::ColorSwatch> colorSwatch;
+            std::shared_ptr<ftk::FormLayout> layout;
+
+            std::shared_ptr<ftk::Observer<tl::ForegroundOptions> > optionsObservers;
+        };
+
+        void ViewSafeAreasWidget::_init(
+            const std::shared_ptr<ftk::Context>& context,
+            const std::shared_ptr<models::ViewportModel>& viewportModel,
+            const std::shared_ptr<ftk::IWidget>& parent)
+        {
+            ftk::IContainer::_init(context, "djv::app::ViewSafeAreasWidget", parent);
+            FTK_P();
+
+            p.enabledCheckBox = ftk::CheckBox::create(context);
+            p.enabledCheckBox->setTooltip(tooltip("View/SafeAreas"));
+            ftk::setScreenshotTag(p.enabledCheckBox, "View.SafeAreas.Enabled");
+
+            p.actionEdit = ftk::FloatEditSlider::create(context);
+            p.actionEdit->setRange(.5F, 1.F);
+            p.actionEdit->setDefault(.93F);
+            p.actionEdit->setTooltip(tooltip("View/SafeAreaAction"));
+            ftk::setScreenshotTag(p.actionEdit, "View.SafeAreas.Action");
+            p.titleEdit = ftk::FloatEditSlider::create(context);
+            p.titleEdit->setRange(.5F, 1.F);
+            p.titleEdit->setDefault(.9F);
+            p.titleEdit->setTooltip(tooltip("View/SafeAreaTitle"));
+            ftk::setScreenshotTag(p.titleEdit, "View.SafeAreas.Title");
+
+            p.lineWidthEdit = ftk::IntEditSlider::create(context);
+            p.lineWidthEdit->setRange(1, 10);
+            ftk::setScreenshotTag(p.lineWidthEdit, "View.SafeAreas.LineWidth");
+
+            p.colorSwatch = ftk::ColorSwatch::create(context);
+            p.colorSwatch->setEditable(true);
+            p.colorSwatch->setHAlign(ftk::HAlign::Left);
+            ftk::setScreenshotTag(p.colorSwatch, "View.SafeAreas.Color");
+
+            p.layout = ftk::FormLayout::create(context);
+            _setWidget(p.layout);
+            p.layout->setMarginRole(ftk::SizeRole::Margin);
+            p.layout->setSpacingRole(ftk::SizeRole::SpacingSmall);
+            p.layout->addRow("Action:", p.actionEdit);
+            p.layout->addRow("Title:", p.titleEdit);
+            p.layout->addRow("Line width:", p.lineWidthEdit);
+            p.layout->addRow("Color:", p.colorSwatch);
+
+            p.optionsObservers = ftk::Observer<tl::ForegroundOptions>::create(
+                viewportModel->observeForegroundOptions(),
+                [this](const tl::ForegroundOptions& value)
+                {
+                    FTK_P();
+                    p.enabledCheckBox->setChecked(value.safeAreas.enabled);
+                    p.actionEdit->setValue(value.safeAreas.action);
+                    p.titleEdit->setValue(value.safeAreas.title);
+                    p.lineWidthEdit->setValue(value.safeAreas.lineWidth);
+                    p.colorSwatch->setColor(value.safeAreas.color);
+                });
+
+            p.enabledCheckBox->setCheckedCallback(
+                [viewportModel](bool value)
+                {
+                    auto options = viewportModel->getForegroundOptions();
+                    options.safeAreas.enabled = value;
+                    viewportModel->setForegroundOptions(options);
+                });
+
+            p.actionEdit->setCallback(
+                [viewportModel](float value)
+                {
+                    auto options = viewportModel->getForegroundOptions();
+                    options.safeAreas.action = value;
+                    viewportModel->setForegroundOptions(options);
+                });
+
+            p.titleEdit->setCallback(
+                [viewportModel](float value)
+                {
+                    auto options = viewportModel->getForegroundOptions();
+                    options.safeAreas.title = value;
+                    viewportModel->setForegroundOptions(options);
+                });
+
+            p.lineWidthEdit->setCallback(
+                [viewportModel](int value)
+                {
+                    auto options = viewportModel->getForegroundOptions();
+                    options.safeAreas.lineWidth = value;
+                    viewportModel->setForegroundOptions(options);
+                });
+
+            p.colorSwatch->setCallback(
+                [viewportModel](const ftk::Color4F& value)
+                {
+                    auto options = viewportModel->getForegroundOptions();
+                    options.safeAreas.color = value;
+                    viewportModel->setForegroundOptions(options);
+                });
+        }
+
+        ViewSafeAreasWidget::ViewSafeAreasWidget() :
+            _p(new Private)
+        {}
+
+        ViewSafeAreasWidget::~ViewSafeAreasWidget()
+        {}
+
+        std::shared_ptr<ViewSafeAreasWidget> ViewSafeAreasWidget::create(
+            const std::shared_ptr<ftk::Context>& context,
+            const std::shared_ptr<models::ViewportModel>& viewportModel,
+            const std::shared_ptr<IWidget>& parent)
+        {
+            auto out = std::shared_ptr<ViewSafeAreasWidget>(new ViewSafeAreasWidget);
+            out->_init(context, viewportModel, parent);
+            return out;
+        }
+
+        std::shared_ptr<ftk::CheckBox> ViewSafeAreasWidget::getEnabledCheckBox() const
+        {
+            return _p->enabledCheckBox;
+        }
+
         struct ViewClippingWarningWidget::Private
         {
             std::shared_ptr<ftk::CheckBox> enabledCheckBox;
@@ -1078,27 +1461,23 @@ namespace djv
             FTK_P();
 
             p.enabledCheckBox = ftk::CheckBox::create(context);
-            p.enabledCheckBox->setTooltip("Toggle whether the clipping warning is enabled.");
+            p.enabledCheckBox->setTooltip(tooltip("View/ClippingWarning"));
             ftk::setScreenshotTag(p.enabledCheckBox, "View.ClippingWarning.Enabled");
 
             p.modeComboBox = ftk::ComboBox::create(context, tl::getClippingWarningModeLabels());
             p.modeComboBox->setHStretch(ftk::Stretch::Expanding);
-            p.modeComboBox->setTooltip(
-                "What is compared with the range.\n"
-                "Any Channel flags a pixel when any of red, green, and blue is outside it.\n"
-                "All Channels flags it only when all three are.\n"
-                "Luminance compares the brightness of the pixel.");
+            p.modeComboBox->setTooltip(tooltip("View/ClippingWarningMode"));
             ftk::setScreenshotTag(p.modeComboBox, "View.ClippingWarning.Mode");
 
             p.sliders["Low"] = ftk::FloatEditSlider::create(context);
             p.sliders["Low"]->setDefault(0.F);
             p.sliders["Low"]->getModel()->setRangeSoft(true);
-            p.sliders["Low"]->setTooltip("Pixels below this are covered in magenta.");
+            p.sliders["Low"]->setTooltip(tooltip("View/ClippingWarningLow"));
             ftk::setScreenshotTag(p.sliders["Low"], "View.ClippingWarning.Low");
             p.sliders["High"] = ftk::FloatEditSlider::create(context);
             p.sliders["High"]->setDefault(1.F);
             p.sliders["High"]->getModel()->setRangeSoft(true);
-            p.sliders["High"]->setTooltip("Pixels above this are covered in red.");
+            p.sliders["High"]->setTooltip(tooltip("View/ClippingWarningHigh"));
             ftk::setScreenshotTag(p.sliders["High"], "View.ClippingWarning.High");
 
             p.layout = ftk::FormLayout::create(context);
@@ -1208,7 +1587,7 @@ namespace djv
             FTK_P();
 
             p.enabledCheckBox = ftk::CheckBox::create(context);
-            p.enabledCheckBox->setTooltip("Toggle whether the HUD is enabled.");
+            p.enabledCheckBox->setTooltip(tooltip("View/HUD"));
             ftk::setScreenshotTag(p.enabledCheckBox, "View.HUD.Enabled");
 
             const auto enums = models::getHUDItemEnums();

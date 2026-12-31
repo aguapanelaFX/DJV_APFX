@@ -33,11 +33,23 @@ namespace djv
         {
             using namespace models;
 
+            nb::enum_<ReviewStrokeKind>(m, "ReviewStrokeKind")
+                .value("Freehand", ReviewStrokeKind::Freehand)
+                .value("Line", ReviewStrokeKind::Line)
+                .value("Arrow", ReviewStrokeKind::Arrow)
+                .value("Rectangle", ReviewStrokeKind::Rectangle)
+                .value("Ellipse", ReviewStrokeKind::Ellipse)
+                .value("Text", ReviewStrokeKind::Text);
+
             nb::class_<ReviewStroke>(m, "ReviewStroke")
                 .def(nb::init())
+                .def_rw("kind", &ReviewStroke::kind)
                 .def_rw("color", &ReviewStroke::color)
                 .def_rw("width", &ReviewStroke::width)
                 .def_rw("points", &ReviewStroke::points)
+                .def_rw("text", &ReviewStroke::text)
+                .def_rw("textSize", &ReviewStroke::textSize)
+                .def_rw("textBackground", &ReviewStroke::textBackground)
                 .def(nanobind::self == nanobind::self)
                 .def(nanobind::self != nanobind::self);
 
@@ -61,7 +73,16 @@ namespace djv
                 .def("getStrokes", &AnnotationsModel::getStrokes, nb::arg("sourceId"), nb::arg("time"))
                 .def("setAnnotations", &AnnotationsModel::setAnnotations, nb::arg("annotations"))
                 .def("addStroke", &AnnotationsModel::addStroke, nb::arg("sourceId"), nb::arg("time"), nb::arg("stroke"))
-                .def("eraseStrokes", &AnnotationsModel::eraseStrokes, nb::arg("sourceId"), nb::arg("time"), nb::arg("pos"), nb::arg("radius"))
+                .def("eraseStrokes",
+                    [](AnnotationsModel& self,
+                        const std::string& sourceId,
+                        const OTIO_NS::RationalTime& time,
+                        const ftk::V2F& pos,
+                        float radius)
+                    {
+                        self.eraseStrokes(sourceId, time, pos, radius);
+                    },
+                    nb::arg("sourceId"), nb::arg("time"), nb::arg("pos"), nb::arg("radius"))
                 .def("clearFrame", &AnnotationsModel::clearFrame, nb::arg("sourceIds"), nb::arg("time"))
                 .def("clear", &AnnotationsModel::clear)
                 .def_prop_ro("observeHasUndo", &AnnotationsModel::observeHasUndo)

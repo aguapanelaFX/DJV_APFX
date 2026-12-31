@@ -24,6 +24,11 @@ namespace djv
 {
     namespace models
     {
+        //! Get the LUT files in the directory of the one given, itself
+        //! included, sorted by name. Only itself when the directory cannot
+        //! be listed.
+        DJV_MODELS_API std::vector<std::string> getLUTFiles(const std::string& fileName);
+
         //! Color model.
         class DJV_MODELS_API_TYPE ColorModel : public std::enable_shared_from_this<ColorModel>
         {
@@ -49,8 +54,16 @@ namespace djv
 
             //! Get the default OpenColorIO options: the configuration in
             //! the OCIO environment variable when it is set, otherwise
-            //! OCIO turned off.
+            //! the built-in configuration, turned off unless the
+            //! application turned it on (see setDefaultOCIOEnabled()).
             DJV_MODELS_API static tl::OCIOOptions getDefaultOCIOOptions();
+
+            //! Set whether OpenColorIO is on by default, with the built-in
+            //! configuration: for an application whose files are mostly
+            //! camera log encodings, which look right only managed (DJV
+            //! Studio). Off unless set; settings already saved are the
+            //! user's and win. Set before the model is created.
+            DJV_MODELS_API static void setDefaultOCIOEnabled(bool);
 
             //! Get the OpenColorIO options.
             DJV_MODELS_API const tl::OCIOOptions& getOCIOOptions() const;
@@ -76,6 +89,12 @@ namespace djv
             //! assignments, then what the file declares, then the
             //! configuration's file rules. Empty when nothing resolves.
             DJV_MODELS_API std::string resolveInput(
+                const std::string& path,
+                const ftk::ImageTags& = {}) const;
+
+            //! As resolveInput(), but with where it came from, for display;
+            //! e.g., "sRGB (extension)".
+            DJV_MODELS_API std::string resolveInputLabel(
                 const std::string& path,
                 const ftk::ImageTags& = {}) const;
 
@@ -146,8 +165,20 @@ namespace djv
             //! Set the LUT options.
             DJV_MODELS_API void setLUTOptions(const tl::LUTOptions&);
 
+            //! Change the LUT to another in its directory: the next for 1,
+            //! the previous for -1, going around at the ends. Does nothing
+            //! without a LUT.
+            DJV_MODELS_API void stepLUT(int);
+
         private:
             std::string _fileColorSpace(const std::string& path) const;
+            //! Fit the options to the configuration: an input, a display, a
+            //! view, or a look it does not have -- settings saved with
+            //! another configuration, or another version of this one --
+            //! is replaced by automatic, its default, or none, and said
+            //! once, rather than OCIO failing on every frame while the
+            //! Color tool shows something else.
+            void _fitToConfig(tl::OCIOOptions&) const;
             void _resolvedUpdate();
             void _defaultExtColorSpaces();
             tl::OCIOOptions _resolvedOCIOOptions();

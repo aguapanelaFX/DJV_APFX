@@ -40,6 +40,8 @@ namespace djv
             constexpr const char* shortcutsPrevious = "/Shortcuts.3";
             constexpr const char* misc = "/Misc.3";
             constexpr const char* mouse = "/Mouse.1";
+            //! Not "/Review": the recent reviews live under that.
+            constexpr const char* reviewSettings = "/ReviewSettings";
             constexpr const char* playback = "/Playback.1";
             constexpr const char* style = "/Style.2";
             constexpr const char* timeline = "/Timeline";
@@ -54,27 +56,47 @@ namespace djv
             constexpr const char* colorOCIOExtColorSpaces = "/Color/OCIOExtColorSpaces";
             constexpr const char* colorOCIOFileColorSpaces = "/Color/OCIOFileColorSpaces";
             constexpr const char* colorLUT = "/Color/LUT";
-            constexpr const char* colorLevelsInRange = "/Color/Levels/InRange";
-            constexpr const char* colorLevelsOutRange = "/Color/Levels/OutRange";
+            constexpr const char* colorAdjustments = "/Color/Adjustments";
+            constexpr const char* colorTabs = "/Color/Tabs";
+            constexpr const char* colorTab = "/Color/Tab";
             constexpr const char* colorWidgetMode = "/ColorWidget/Mode";
+            constexpr const char* detectCuts = "/DetectCuts";
+            constexpr const char* displaysSecondary = "/Displays/Secondary";
             constexpr const char* drawColor = "/Draw/Color";
-            constexpr const char* drawSize = "/Draw/Size";
+            // Sizes on an HD picture (pictureDrawSize). "/Draw/Size" and
+            // "/Draw/TextSize" were sizes in the picture's own pixels, and
+            // are not read: what a size meant there depended on the
+            // picture it was chosen for.
+            constexpr const char* drawSize = "/Draw/HDWidth";
+            constexpr const char* drawTextSize = "/Draw/HDTextSize";
+            constexpr const char* drawOnionSkin = "/Draw/OnionSkin";
+            constexpr const char* drawOnionSkinFrames = "/Draw/OnionSkinFrames";
+            constexpr const char* drawOnionSkinMode = "/Draw/OnionSkinMode";
+            constexpr const char* drawConstrain = "/Draw/Constrain";
+            constexpr const char* drawTextBackground = "/Draw/TextBackground";
             constexpr const char* filesCompareDifferenceGain = "/Files/Compare/DifferenceGain";
             constexpr const char* filesCompareOverlay = "/Files/Compare/Overlay";
             constexpr const char* filesCompareSameSize = "/Files/Compare/SameSize";
             constexpr const char* filesCompareTime = "/Files/Compare/Time";
             constexpr const char* filesCompareWipeCenter = "/Files/Compare/WipeCenter";
+            constexpr const char* filesCompareWipeHandles = "/Files/Compare/WipeHandles";
             constexpr const char* filesCompareWipeRotation = "/Files/Compare/WipeRotation";
             constexpr const char* informationBellows = "/Information/Bellows";
             constexpr const char* magnifyLevel = "/Magnify/Level";
             constexpr const char* magnifyViewPosAndZoom = "/Magnify/ViewPosAndZoom";
+            constexpr const char* scopesScope = "/Scopes/Scope";
             constexpr const char* timeUnits = "/TimeUnits";
+            //! Beside "/TimeUnits", not under it: that one is a value.
+            constexpr const char* timeUnitsStartAtZero = "/TimeUnitsStartAtZero";
             constexpr const char* toolsOpen = "/Tools/Open.1";
             constexpr const char* viewportAspectRatio = "/Viewport/AspectRatio.1";
             constexpr const char* viewportBackground = "/Viewport/Background";
             constexpr const char* viewportColorBuffer = "/Viewport/ColorBuffer";
             constexpr const char* viewportDisplay = "/Viewport/Display";
+            constexpr const char* viewportDither = "/Viewport/Dither";
             constexpr const char* viewportForeground = "/Viewport/Foreground.1";
+            constexpr const char* viewportHDRTransfer = "/Viewport/HDRTransfer";
+            constexpr const char* viewportHDRWhite = "/Viewport/HDRWhite";
             constexpr const char* viewportHUD = "/Viewport/HUD.2";
             constexpr const char* viewportImage = "/Viewport/Image.1";
 

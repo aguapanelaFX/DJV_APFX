@@ -3,14 +3,22 @@
 
 #include <djv/App/FileActions.h>
 
+#include <djv/UI/Tooltips.h>
+
+#include <ftk/UI/DialogSystem.h>
+
 #include <djv/App/App.h>
+#include <djv/App/MainWindow.h>
+#include <djv/UI/Viewport.h>
 #include <djv/Models/FilesModel.h>
 
 #include <ftk/Core/Format.h>
+#include <ftk/Core/Path.h>
 #include <ftk/Core/String.h>
 
 
 #include <algorithm>
+#include <filesystem>
 
 namespace djv
 {
@@ -61,7 +69,7 @@ namespace djv
             auto appWeak = std::weak_ptr<App>(app);
             _addCommand(
                 "Open",
-                "Open a file.",
+                ui::tooltip("File/Open"),
                 [appWeak](const nlohmann::json&)
                 {
                     if (auto app = appWeak.lock())
@@ -72,7 +80,7 @@ namespace djv
 
             _addCommand(
                 "OpenAudio",
-                "Open a file with a separate audio file.",
+                ui::tooltip("File/OpenAudio"),
                 [appWeak](const nlohmann::json&)
                 {
                     if (auto app = appWeak.lock())
@@ -83,9 +91,9 @@ namespace djv
 
             _addCommand(
                 "RecentFiles",
-                "Show the recent files, to search and open from. With "
-                "\"clear\" set to true the recent files, playlists, reviews "
-                "and directories are forgotten instead.",
+                ui::tooltip("File/RecentFiles"),
+                "With \"clear\" set to true the recent files, playlists, "
+                "reviews and directories are forgotten instead.",
                 [appWeak](const nlohmann::json& args)
                 {
                     if (auto app = appWeak.lock())
@@ -105,8 +113,9 @@ namespace djv
 
             _addCommand(
                 "OpenPlaylist",
-                "Open a playlist into the file list. Takes an optional "
-                "\"fileName\"; without one a file browser is shown.",
+                ui::tooltip("File/OpenPlaylist"),
+                "Takes an optional \"fileName\"; without one a file browser is "
+                "shown.",
                 [appWeak](const nlohmann::json& args)
                 {
                     if (auto app = appWeak.lock())
@@ -125,8 +134,9 @@ namespace djv
 
             _addCommand(
                 "SavePlaylist",
-                "Save the file list as a playlist. Takes an optional "
-                "\"fileName\"; without one a file browser is shown.",
+                ui::tooltip("File/SavePlaylist"),
+                "Takes an optional \"fileName\"; without one a file browser is "
+                "shown.",
                 [appWeak](const nlohmann::json& args)
                 {
                     if (auto app = appWeak.lock())
@@ -145,7 +155,7 @@ namespace djv
 
             _addCommand(
                 "Close",
-                "Close the current file.",
+                ui::tooltip("File/Close"),
                 [appWeak](const nlohmann::json&)
                 {
                     if (auto app = appWeak.lock())
@@ -156,7 +166,7 @@ namespace djv
 
             _addCommand(
                 "CloseAll",
-                "Close all files.",
+                ui::tooltip("File/CloseAll"),
                 [appWeak](const nlohmann::json&)
                 {
                     if (auto app = appWeak.lock())
@@ -200,7 +210,7 @@ namespace djv
 
             _addCommand(
                 "Reload",
-                "Reload the current file.",
+                ui::tooltip("File/Reload"),
                 [appWeak](const nlohmann::json&)
                 {
                     if (auto app = appWeak.lock())
@@ -210,8 +220,61 @@ namespace djv
                 });
 
             _addCommand(
+                "ExportStill",
+                ui::tooltip("File/ExportStill"),
+                [appWeak](const nlohmann::json&)
+                {
+                    if (auto app = appWeak.lock())
+                    {
+                        try
+                        {
+                            // Said where it can be seen, since nothing else
+                            // changes: the name in the viewport's toast, the
+                            // whole path in the log.
+                            const ftk::Path path(app->exportStill());
+                            std::error_code ec;
+                            app->getContext()->log(
+                                "djv::app::FileActions",
+                                ftk::Format("Exported still: {0}").arg(path.get()));
+                            if (auto mainWindow = app->getMainWindow())
+                            {
+                                // The folder by its name, which says where
+                                // to look; the toast has no room for more.
+                                std::filesystem::path dir =
+                                    ftk::toFileSystem(path.getDir());
+                                if (!dir.empty() && !dir.has_filename())
+                                {
+                                    dir = dir.parent_path();
+                                }
+                                std::string folder = ftk::fromFileSystem(dir.filename());
+                                if (std::filesystem::equivalent(
+                                    dir, ftk::getUserPath(ftk::UserPath::Home), ec))
+                                {
+                                    folder = "Home";
+                                }
+                                mainWindow->getViewport()->showHint(
+                                    folder.empty() ?
+                                    ftk::Format("Exported {0}").arg(path.getFileName()).str() :
+                                    ftk::Format("Exported {0} to {1}").
+                                        arg(path.getFileName()).
+                                        arg(folder).str());
+                            }
+                        }
+                        catch (const std::exception& e)
+                        {
+                            auto context = app->getContext();
+                            context->log("djv::app::FileActions", e.what(), ftk::LogType::Error);
+                            context->getSystem<ftk::DialogSystem>()->message(
+                                "Export Still",
+                                e.what(),
+                                app->getMainWindow());
+                        }
+                    }
+                });
+
+            _addCommand(
                 "Next",
-                "Change to the next file.",
+                ui::tooltip("File/Next"),
                 [appWeak](const nlohmann::json&)
                 {
                     if (auto app = appWeak.lock())
@@ -222,7 +285,7 @@ namespace djv
 
             _addCommand(
                 "Prev",
-                "Change to the previous file.",
+                ui::tooltip("File/Prev"),
                 [appWeak](const nlohmann::json&)
                 {
                     if (auto app = appWeak.lock())
@@ -233,7 +296,7 @@ namespace djv
 
             _addCommand(
                 "NextMediaReference",
-                "Change to the next media reference.",
+                ui::tooltip("File/NextMediaReference"),
                 [appWeak](const nlohmann::json&)
                 {
                     if (auto app = appWeak.lock())
@@ -246,10 +309,7 @@ namespace djv
             // timeline happens to use.
             _addCommand(
                 "MediaReference",
-                "Set a file's media reference by name, e.g., { \"key\": \"Proxy\" }; "
-                "\"As Authored\" or an empty key is the references the clips were "
-                "authored with. It is the \"A\" file's unless \"file\" gives the "
-                "index of another in the file list.",
+                ui::tooltip("File/MediaReference"),
                 [appWeak](const nlohmann::json& args)
                 {
                     if (auto app = appWeak.lock())
@@ -291,9 +351,7 @@ namespace djv
 
             _addCommand(
                 "Layer",
-                "Set a file's layer by name or index, e.g., { \"layer\": \"diffuse\" }. "
-                "It is the \"A\" file's unless \"file\" gives the index of another "
-                "in the file list.",
+                ui::tooltip("File/Layer"),
                 [appWeak](const nlohmann::json& args)
                 {
                     if (auto app = appWeak.lock())
@@ -322,7 +380,7 @@ namespace djv
 
             _addCommand(
                 "NextLayer",
-                "Change to the next layer.",
+                ui::tooltip("File/NextLayer"),
                 [appWeak](const nlohmann::json&)
                 {
                     if (auto app = appWeak.lock())
@@ -333,7 +391,7 @@ namespace djv
 
             _addCommand(
                 "PrevLayer",
-                "Change to the previous layer.",
+                ui::tooltip("File/PrevLayer"),
                 [appWeak](const nlohmann::json&)
                 {
                     if (auto app = appWeak.lock())
@@ -344,7 +402,7 @@ namespace djv
 
             _addCommand(
                 "Exit",
-                "Exit the application.",
+                ui::tooltip("File/Exit"),
                 [appWeak](const nlohmann::json&)
                 {
                     if (auto app = appWeak.lock())
@@ -368,7 +426,7 @@ namespace djv
                 "Recent Files",
                 _command("RecentFiles"));
             _tooltips["RecentFiles"] =
-                "Show the recent files, to search and open from.";
+                ui::tooltip("File/RecentFilesMenu");
             // The file types are in the labels for someone handed a file who
             // does not know which item opens it (#930).
             _actions["OpenPlaylist"] = ftk::Action::create(
@@ -378,13 +436,12 @@ namespace djv
             // shortcuts update does not put the command's plainer wording
             // back over it.
             _tooltips["OpenPlaylist"] =
-                "Open a playlist into the file list. Opening a \".otio\" "
-                "file normally plays it as a timeline.";
+                ui::tooltip("File/OpenPlaylistMenu");
             _actions["SavePlaylist"] = ftk::Action::create(
                 "Save Playlist (.otio)",
                 _command("SavePlaylist"));
             _tooltips["SavePlaylist"] =
-                "Save the file list as a \".otio\" playlist.";
+                ui::tooltip("File/SavePlaylistMenu");
             _actions["Close"] = ftk::Action::create(
                 "Close",
                 "FileClose",
@@ -413,6 +470,12 @@ namespace djv
             _tooltips["PlayAsSequence"] =
                 "Play the open files back to back in the file list's order, "
                 "each within its in/out points, as one timeline in a new tab.";
+            _actions["ExportStill"] = ftk::Action::create(
+                "Export Still",
+                "ExportStill",
+                _command("ExportStill"));
+            _tooltips["ExportStill"] =
+                ui::tooltip("File/ExportStillMenu");
             _actions["Next"] = ftk::Action::create(
                 "Next",
                 "Next",
@@ -438,34 +501,24 @@ namespace djv
                 _command("Exit"));
 
             // Register the shortcuts.
-            _addShortcut("Open", ftk::KeyShortcut(ftk::Key::O, static_cast<int>(ftk::commandKeyModifier)));
-            _addShortcut("OpenAudio",
-                ftk::KeyShortcut(
-                    ftk::Key::O,
-                    static_cast<int>(ftk::KeyModifier::Shift) |
-                    static_cast<int>(ftk::commandKeyModifier)));
-            _addShortcut("RecentFiles",
-                ftk::KeyShortcut(
-                    ftk::Key::R,
-                    static_cast<int>(ftk::KeyModifier::Shift) | static_cast<int>(ftk::commandKeyModifier)));
+            _addShortcut("Open");
+            _addShortcut("OpenAudio");
+            _addShortcut("RecentFiles");
             _addShortcut("OpenPlaylist", "Open playlist");
             _addShortcut("SavePlaylist", "Save playlist");
-            _addShortcut("Close", ftk::KeyShortcut(ftk::Key::E, static_cast<int>(ftk::commandKeyModifier)));
-            _addShortcut("CloseAll",
-                ftk::KeyShortcut(
-                    ftk::Key::E,
-                    static_cast<int>(ftk::KeyModifier::Shift) | static_cast<int>(ftk::commandKeyModifier)));
-            _addShortcut("Reload", ftk::KeyShortcut(ftk::Key::R, static_cast<int>(ftk::commandKeyModifier)));
-            _addShortcut("VersionUp", ftk::KeyShortcut(ftk::Key::Up, static_cast<int>(ftk::KeyModifier::Alt)));
-            _addShortcut("VersionDown", ftk::KeyShortcut(ftk::Key::Down, static_cast<int>(ftk::KeyModifier::Alt)));
+            _addShortcut("Close");
+            _addShortcut("CloseAll");
+            _addShortcut("Reload");
+            _addShortcut("ExportStill");
+            _addShortcut("VersionUp");
+            _addShortcut("VersionDown");
             _addShortcut("PlayAsSequence", "Play files as sequence");
-            _addShortcut("Next", ftk::KeyShortcut(ftk::Key::PageDown, static_cast<int>(ftk::KeyModifier::Control)));
-            _addShortcut("Prev", ftk::KeyShortcut(ftk::Key::PageUp, static_cast<int>(ftk::KeyModifier::Control)));
-            _addShortcut("NextMediaReference",
-                ftk::KeyShortcut(ftk::Key::M, static_cast<int>(ftk::KeyModifier::Shift)));
-            _addShortcut("NextLayer", ftk::KeyShortcut(ftk::Key::Equals, static_cast<int>(ftk::KeyModifier::Control)));
-            _addShortcut("PrevLayer", ftk::KeyShortcut(ftk::Key::Minus, static_cast<int>(ftk::KeyModifier::Control)));
-            _addShortcut("Exit", ftk::KeyShortcut(ftk::Key::Q, static_cast<int>(ftk::commandKeyModifier)));
+            _addShortcut("Next");
+            _addShortcut("Prev");
+            _addShortcut("NextMediaReference");
+            _addShortcut("NextLayer");
+            _addShortcut("PrevLayer");
+            _addShortcut("Exit");
 
             _shortcutsUpdate(app->getSettingsModel()->getShortcuts());
 
@@ -481,6 +534,7 @@ namespace djv
                     _actions["VersionUp"]->setEnabled(!value.empty());
                     _actions["VersionDown"]->setEnabled(!value.empty());
                     _actions["PlayAsSequence"]->setEnabled(value.size() > 1);
+                    _actions["ExportStill"]->setEnabled(!value.empty());
                     _actions["Next"]->setEnabled(value.size() > 1);
                     _actions["Prev"]->setEnabled(value.size() > 1);
                 });

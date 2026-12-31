@@ -3,6 +3,8 @@
 
 #include <djv/UI/SettingsWidgets.h>
 
+#include <djv/UI/Tooltips.h>
+
 #include <ftk/UI/DrawUtil.h>
 #include <ftk/UI/Label.h>
 #include <ftk/UI/RowLayout.h>
@@ -67,7 +69,7 @@ namespace djv
             p.clearButton = ftk::ToolButton::create(context, shared_from_this());
             p.clearButton->setIcon("ClearSmall");
             p.clearButton->setAcceptsKeyFocus(false);
-            p.clearButton->setTooltip("Clear the shortcut");
+            p.clearButton->setTooltip(tooltip("Settings/ShortcutClear"));
 
             _widgetUpdate();
 
@@ -243,14 +245,19 @@ namespace djv
         {
             IMouseWidget::keyPressEvent(event);
             FTK_P();
-            switch (event.key)
+            // Tab and Shift+Tab move the focus on. With another modifier
+            // tab is a shortcut like any other key: Ctrl+Tab (#980).
+            const bool tabNavigates =
+                ftk::Key::Tab == event.key &&
+                (0 == event.modifiers ||
+                    static_cast<int>(ftk::KeyModifier::Shift) == event.modifiers);
+            switch (tabNavigates ? ftk::Key::Unknown : event.key)
             {
-            // Return and tab are not shortcuts: they are the way out of
-            // the field without a change. Escape is not, because it can be
-            // a shortcut.
+            // Return and focus navigation are not shortcuts: they are the
+            // way out of the field without a change. Escape is not,
+            // because it can be a shortcut.
             case ftk::Key::Unknown:
             case ftk::Key::Return:
-            case ftk::Key::Tab:
             case ftk::Key::CapsLock:
             case ftk::Key::ScrollLock:
             case ftk::Key::NumLock:
@@ -311,7 +318,7 @@ namespace djv
             p.settings = settings;
 
             p.searchBox = ftk::SearchBox::create(context);
-            p.searchBox->setTooltip("Search the shortcuts");
+            p.searchBox->setTooltip(tooltip("Settings/ShortcutsSearch"));
             ftk::setScreenshotTag(p.searchBox, "Shortcuts.Search");
 
             // The shortcuts are a table of text, with an editor put over a
@@ -324,8 +331,7 @@ namespace djv
             p.table->setColumnLines(true);
             p.table->setRowLines(true);
             p.table->setTooltip(
-                "Click a shortcut to change it. Each action has a\n"
-                "primary and a secondary shortcut.");
+                tooltip("Settings/Shortcuts"));
             ftk::setScreenshotTag(p.table, "Shortcuts.Table");
 
             p.layout = ftk::VerticalLayout::create(context);
@@ -489,6 +495,7 @@ namespace djv
             // shortcuts share the rest.
             p.table->setColumnStretch(1, true);
             p.table->setColumnStretch(2, true);
+            p.table->setColumnElide(0);
         }
 
         void ShortcutsSettingsWidget::_edit(const ftk::TableIndex& index)
@@ -510,6 +517,7 @@ namespace djv
             if (auto context = getContext())
             {
                 auto widget = ShortcutEdit::create(context);
+                ftk::setScreenshotTag(widget, "Shortcuts.Edit");
                 widget->setShortcut(primary ? i->primary : i->secondary);
                 widget->setCallback(
                     [this, name, primary](const ftk::KeyShortcut& value)

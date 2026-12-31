@@ -3,6 +3,8 @@
 
 #include <djv/App/HelpActions.h>
 
+#include <djv/UI/Tooltips.h>
+
 #include <djv/App/App.h>
 #include <djv/App/MainWindow.h>
 
@@ -35,7 +37,7 @@ namespace djv
             // Register the commands.
             _addCommand(
                 "Documentation",
-                "Open the documentation in a web browser.",
+                ui::tooltip("Help/Documentation"),
                 [docsURL](const nlohmann::json&)
                 {
                     if (docsURL.empty())
@@ -48,12 +50,16 @@ namespace djv
                     {}
                 });
 
-            const std::string studioURL = app->getAppInfoModel()->getStudioURL();
+            // Tagged so the site's analytics can tell visits from the Help
+            // menu apart: a browser opened by an application sends no
+            // referrer, and they would otherwise count as direct.
+            std::string studioURL = app->getAppInfoModel()->getStudioURL();
             if (!studioURL.empty())
             {
+                studioURL += "?utm_source=djv-app&utm_medium=help-menu&utm_campaign=djv-studio";
                 _addCommand(
                     "Studio",
-                    "Open the DJV Studio web site in a web browser.",
+                    ui::tooltip("Help/Studio"),
                     [studioURL](const nlohmann::json&)
                     {
                         try
@@ -67,7 +73,7 @@ namespace djv
 
             _addCommand(
                 "About",
-                "Show the about dialog.",
+                ui::tooltip("Help/About"),
                 [mainWindowWeak](const nlohmann::json&)
                 {
                     if (auto mainWindow = mainWindowWeak.lock())
@@ -78,7 +84,7 @@ namespace djv
 
             _addCommand(
                 "SysInfo",
-                "Show the system information dialog.",
+                ui::tooltip("Help/SysInfo"),
                 [mainWindowWeak](const nlohmann::json&)
                 {
                     if (auto mainWindow = mainWindowWeak.lock())
@@ -89,7 +95,7 @@ namespace djv
 
             _addCommand(
                 "Tour",
-                "Show the tour of the window: each part of it, what it does, and how it is worked.",
+                ui::tooltip("Help/Tour"),
                 [mainWindowWeak](const nlohmann::json&)
                 {
                     if (auto mainWindow = mainWindowWeak.lock())
@@ -110,10 +116,12 @@ namespace djv
                 // A build that was not installed has none. Saying so is
                 // better than a menu item that does nothing when it is
                 // clicked.
+                // After the description, under "Not available:", which
+                // the actions reference leaves out: the reference describes
+                // the item, not the build it was made from.
                 _actions["Documentation"]->setEnabled(false);
                 _tooltips["Documentation"] =
-                    "The documentation is installed with the application,\n"
-                    "and this build was not installed.";
+                    ui::tooltip("Help/DocumentationMenu");
             }
             if (!studioURL.empty())
             {
@@ -128,8 +136,7 @@ namespace djv
                 // the shortcuts update does not put the command's plainer
                 // wording back over it.
                 _tooltips["Studio"] =
-                    "Open the web site for DJV Studio,\n"
-                    "the commercial version of DJV.";
+                    ui::tooltip("Help/StudioMenu");
             }
             _actions["About"] = ftk::Action::create(
                 "About",

@@ -3,6 +3,8 @@
 
 #include <djv/UI/FrameRangePopup.h>
 
+#include <djv/UI/Tooltips.h>
+
 #include <ftk/UI/FormLayout.h>
 #include <ftk/UI/IntEdit.h>
 
@@ -33,14 +35,10 @@ namespace djv
 
             p.startEdit = ftk::IntEdit::create(context);
             p.startEdit->setTooltip(
-                "Start frame of the sequence.\n"
-                "\n"
-                "Frames that are not there yet follow the\n"
-                "missing frames setting, so a render can be\n"
-                "opened over the range it will end up with.");
+                tooltip("Playback/FrameRangeStart"));
 
             p.endEdit = ftk::IntEdit::create(context);
-            p.endEdit->setTooltip("End frame of the sequence.");
+            p.endEdit->setTooltip(tooltip("Playback/FrameRangeEnd"));
 
             // The ranges before the values: an edit holds its value inside
             // its range, and an edit starts out with a range of nowhere near

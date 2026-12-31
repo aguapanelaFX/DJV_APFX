@@ -40,10 +40,26 @@ namespace djv
             p.tools.push_back({ "Color", "ColorControls", "D", true, ftk::Key::F4 });
             p.tools.push_back({ "Color Picker", "ColorPicker", "E", true, ftk::Key::F5 });
             p.tools.push_back({ "Magnify", "Magnify", "F", true, ftk::Key::F6 });
+            // After the Magnify tool, with its function key and Shift.
+            p.tools.push_back({
+                "Scopes",
+                "Scopes",
+                "FA",
+                true,
+                ftk::KeyShortcut(ftk::Key::F6, ftk::KeyModifier::Shift) });
             p.tools.push_back({ "Information", "Info", "G", true, ftk::Key::F7 });
             p.tools.push_back({ "Audio", "Audio", "H", true, ftk::Key::F8 });
             p.tools.push_back({ "Review", "Review", "I", true, ftk::Key::F9 });
-            p.tools.push_back({ "Tags", "Review", "J", true, ftk::KeyShortcut() });
+            // After the Review tool, with its function key and Shift: where
+            // DJV Studio's Devices tool was before the Blackmagic output
+            // moved in here.
+            p.tools.push_back({
+                "Displays",
+                "Displays",
+                "J",
+                true,
+                ftk::KeyShortcut(ftk::Key::F9, ftk::KeyModifier::Shift) });
+            p.tools.push_back({ "Tags", "Review", "K", true, ftk::KeyShortcut() });
             p.tools.push_back({ "Settings", "Settings", "W", true, ftk::Key::F10 });
             p.tools.push_back({ "Messages", "Messages", "X", false, ftk::Key::F11 });
             p.tools.push_back({ "System Log", std::string(), "Y", false, ftk::Key::F12 });

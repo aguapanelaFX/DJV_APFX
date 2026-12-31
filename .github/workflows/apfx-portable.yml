@@ -1,11 +1,11 @@
 # APFX portable Windows build.
 #
-# Builds DJV with the upstream package config, then repacks the ZIP as a
-# portable folder:
+# Builds DJV with the full FFmpeg (etc/Config/apfx-windows.cmake), then
+# repacks the ZIP as a portable folder:
 #   DJV_APFX/
 #     portable.txt        -> settings + logs go to DJV_APFX/settings/
 #     bin/djv.exe
-#     bin/ffmpeg.exe      -> full FFmpeg, so mp4/mov (H.264, HEVC, ProRes) play
+#     bin/ffmpeg.exe      -> for codecs the built in FFmpeg does not have
 #     bin/ffprobe.exe
 #
 # Run it from the Actions tab ("Run workflow"), or push a tag like apfx-1.
@@ -36,12 +36,21 @@ jobs:
         path: djv
         submodules: recursive
 
+    # Our changes to the engine, which is a submodule: see etc/apfx.
+    - name: Patch the engine
+      shell: bash
+      run: |
+        for p in djv/etc/apfx/*.patch; do
+          echo "$p"
+          git -C djv/deps/tlRender apply --ignore-whitespace "$GITHUB_WORKSPACE/$p"
+        done
+
     - name: Restore dependencies
       id: deps
       uses: actions/cache/restore@v4
       with:
         path: install-Release
-        key: apfx-deps-${{ runner.os }}-Release-package-windows-${{ hashFiles('djv/deps/tlRender/deps/ftk/etc/SuperBuild/**', 'djv/deps/tlRender/etc/SuperBuild/**', 'djv/etc/Config/**', 'djv/etc/Windows/sbuild.bat') }}
+        key: apfx-deps-${{ runner.os }}-Release-apfx-windows-${{ hashFiles('djv/deps/tlRender/deps/ftk/etc/SuperBuild/**', 'djv/deps/tlRender/etc/SuperBuild/**', 'djv/etc/Config/**', 'djv/etc/Windows/sbuild.bat') }}
 
     - uses: actions/setup-python@v6
       with:
@@ -74,7 +83,7 @@ jobs:
         SBUILD_STAGES: deps
         MSYS_INSTALL_PATH: ${{ steps.msys2.outputs.msys2-location }}
       run: |
-        djv\etc\Windows\sbuild.bat djv Release package-windows
+        djv\etc\Windows\sbuild.bat djv Release apfx-windows
 
     - name: Save dependencies
       if: steps.deps.outputs.cache-hit != 'true'
@@ -88,7 +97,7 @@ jobs:
       env:
         SBUILD_STAGES: project
       run: |
-        djv\etc\Windows\sbuild.bat djv Release package-windows
+        djv\etc\Windows\sbuild.bat djv Release apfx-windows
 
     # ZIP only; the NSIS installer is not needed for a portable build.
     - name: Package
@@ -130,13 +139,14 @@ jobs:
         name: DJV_APFX-windows-portable
         path: stage/
 
-    # Keep only this build: delete the earlier runs and their downloads.
+    # Keep only this build: delete the branch's earlier runs and their
+    # downloads. The last good build of another branch stays.
     - name: Delete older builds
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
       run: |
-        gh run list -R "${{ github.repository }}" -w "${{ github.workflow }}" -L 100 \
+        gh run list -R "${{ github.repository }}" -w "${{ github.workflow }}" -b "${{ github.ref_name }}" -L 100 \
           --json databaseId -q '.[].databaseId' | while read id; do
           if [ "$id" != "${{ github.run_id }}" ]; then
             gh run delete "$id" -R "${{ github.repository }}" || true

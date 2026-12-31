@@ -20,12 +20,17 @@ namespace djv
         //! and window state stay in the settings.
         struct DJV_MODELS_API_TYPE Playlist
         {
+            //! The files, in order.
             std::vector<std::shared_ptr<FilesModelItem> > items;
 
+            //! The "A" file, an index into the items; -1 for none.
             int              aIndex = -1;
+            //! The "B" files, as indexes into the items.
             std::vector<int> bIndexes;
 
+            //! The compare options.
             tl::CompareOptions compareOptions;
+            //! The compare time mode.
             tl::CompareTime    compareTime = tl::CompareTime::Relative;
         };
 
@@ -82,6 +87,14 @@ namespace djv
             const std::string& fileName,
             const Playlist&,
             double defaultRate);
+
+        //! Whether an ".otio" file is a playlist DJV saved: its timeline
+        //! carries DJV's playlist version in its metadata. Such a file is
+        //! opened into the file list wherever it is opened, since that is
+        //! what it was saved for, while any other timeline plays as one
+        //! (#986). A file that cannot be read is not a playlist, and the
+        //! open that follows reports why.
+        DJV_MODELS_API bool isPlaylist(const std::string& fileName);
 
         //! Open a playlist from an ".otio" file.
         //!

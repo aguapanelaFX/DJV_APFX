@@ -11,8 +11,11 @@
 #include <ftk/Core/Path.h>
 #include <ftk/Core/String.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
+#include <set>
 #include <sstream>
 
 #if defined(TLRENDER_OCIO)
@@ -42,7 +45,7 @@ namespace djv
                 switch (options.config)
                 {
                 case tl::OCIOConfig::BuiltIn:
-                    out = OCIO::Config::CreateFromFile("ocio://default");
+                    out = OCIO::Config::CreateFromFile(tl::getBuiltInOCIOConfig().c_str());
                     break;
                 case tl::OCIOConfig::EnvVar:
                     // Without the variable there is no configuration to
@@ -96,6 +99,49 @@ namespace djv
                 }
 #endif // TLRENDER_OCIO
             }
+        }
+
+        std::vector<std::string> getLUTFiles(const std::string& fileName)
+        {
+            std::vector<std::string> out;
+            std::set<std::string> exts;
+            for (const auto& ext : tl::getLUTFormatExts())
+            {
+                const std::string s = ftk::toLower(ext);
+                exts.insert(!s.empty() && '.' == s[0] ? s : "." + s);
+            }
+            // The files are listed beside the name given, so that the paths
+            // are written the way it is.
+            const std::filesystem::path path = ftk::toFileSystem(fileName);
+            const std::string prefix = fileName.substr(
+                0,
+                fileName.size() - ftk::fromFileSystem(path.filename()).size());
+            std::error_code ec;
+            for (std::filesystem::directory_iterator
+                i(path.has_parent_path() ? path.parent_path() : std::filesystem::path("."), ec), end;
+                !ec && i != end;
+                i.increment(ec))
+            {
+                const auto name = i->path().filename();
+                if (exts.find(ftk::toLower(ftk::fromFileSystem(name.extension()))) != exts.end())
+                {
+                    out.push_back(prefix + ftk::fromFileSystem(name));
+                }
+            }
+            if (std::find(out.begin(), out.end(), fileName) == out.end())
+            {
+                out.push_back(fileName);
+            }
+            std::sort(
+                out.begin(),
+                out.end(),
+                [](const std::string& a, const std::string& b)
+                {
+                    const std::string a2 = ftk::toLower(a);
+                    const std::string b2 = ftk::toLower(b);
+                    return a2 != b2 ? a2 < b2 : a < b;
+                });
+            return out;
         }
 
         struct ColorModel::Private
@@ -157,8 +203,9 @@ namespace djv
             // Settings from a version that had "None" for the display and
             // the view, where OCIO was on and did nothing.
             defaultDisplayView(ocioOptions);
-            p.ocioOptions = ftk::Observable<tl::OCIOOptions>::create(ocioOptions);
             _ocioConfigUpdate(ocioOptions);
+            _fitToConfig(ocioOptions);
+            p.ocioOptions = ftk::Observable<tl::OCIOOptions>::create(ocioOptions);
             std::map<std::string, std::string> extColorSpaces;
             p.settings->getT(settingsKeys::colorOCIOExtColorSpaces, extColorSpaces);
             p.extColorSpaces = ftk::Observable<std::map<std::string, std::string> >::create(extColorSpaces);
@@ -184,9 +231,20 @@ namespace djv
             p.lutOptions = ftk::Observable<tl::LUTOptions>::create(lutOptions);
         }
 
+        namespace
+        {
+            bool defaultOCIOEnabled = false;
+        }
+
+        void ColorModel::setDefaultOCIOEnabled(bool value)
+        {
+            defaultOCIOEnabled = value;
+        }
+
         tl::OCIOOptions ColorModel::getDefaultOCIOOptions()
         {
             tl::OCIOOptions out;
+            out.enabled = defaultOCIOEnabled;
             // The OCIO environment variable is taken as the configuration
             // to use, as other applications do. It is only a default: once
             // there are color settings they are the user's choice, and the
@@ -262,13 +320,11 @@ namespace djv
                 // A configuration arriving without a display or a view, as
                 // from the command line, is shown the way it says to.
                 defaultDisplayView(options);
-            }
-            p.ocioOptions->setIfChanged(options);
-            if (configChanged)
-            {
                 _ocioConfigUpdate(options);
                 _defaultExtColorSpaces();
             }
+            _fitToConfig(options);
+            p.ocioOptions->setIfChanged(options);
             _resolvedUpdate();
         }
 
@@ -362,6 +418,15 @@ namespace djv
             return i != value.end() ? i->second : std::string();
         }
 
+        std::string ColorModel::resolveInputLabel(
+            const std::string& path,
+            const ftk::ImageTags& tags) const
+        {
+            std::string out;
+            _resolveInput(path, tags, &out);
+            return out;
+        }
+
         std::string ColorModel::resolveInput(
             const std::string& path,
             const ftk::ImageTags& tags) const
@@ -409,6 +474,20 @@ namespace djv
         void ColorModel::setLUTOptions(const tl::LUTOptions& value)
         {
             _p->lutOptions->setIfChanged(value);
+        }
+
+        void ColorModel::stepLUT(int value)
+        {
+            tl::LUTOptions options = getLUTOptions();
+            if (options.fileName.empty())
+                return;
+            const auto files = getLUTFiles(options.fileName);
+            const int count = static_cast<int>(files.size());
+            const int index = static_cast<int>(
+                std::find(files.begin(), files.end(), options.fileName) - files.begin());
+            options.fileName = files[((index + value) % count + count) % count];
+            options.enabled = true;
+            setLUTOptions(options);
         }
 
         std::shared_ptr<ftk::IObservable<std::string> > ColorModel::observeResolvedInput() const
@@ -773,6 +852,11 @@ namespace djv
                 {
                     candidates = { "srgb_tx", "sRGB - Texture", "sRGB" };
                 }
+                else if ("smpte432" == primaries && "iec61966-2-1" == transfer)
+                {
+                    // Display P3: an iPhone's photos, and movies from a Mac.
+                    candidates = { "srgb_p3d65_scene", "sRGB Encoded P3-D65", "srgb_p3d65_tx" };
+                }
                 else if ("bt709" == primaries && "bt709" == transfer)
                 {
                     candidates =
@@ -863,6 +947,96 @@ namespace djv
                 }
             }
             p.extColorSpaces->setIfChanged(value);
+#endif // TLRENDER_OCIO
+        }
+
+        void ColorModel::_fitToConfig(tl::OCIOOptions& options) const
+        {
+            FTK_P();
+#if defined(TLRENDER_OCIO)
+            if (!p.ocioConfig)
+                return;
+            std::vector<std::string> said;
+            try
+            {
+                // A role or an alias names a color space as well as its
+                // name does.
+                if (!options.input.empty() &&
+                    !p.ocioConfig->getColorSpace(options.input.c_str()))
+                {
+                    said.push_back(ftk::Format(
+                        "The input color space \"{0}\" is not in the OCIO "
+                        "configuration; it is chosen automatically.").
+                        arg(options.input));
+                    options.input = std::string();
+                }
+
+                bool displayFound = false;
+                for (int i = 0; i < p.ocioConfig->getNumDisplays(); ++i)
+                {
+                    displayFound |= options.display == p.ocioConfig->getDisplay(i);
+                }
+                if (!options.display.empty() && !displayFound)
+                {
+                    const char* display = p.ocioConfig->getDefaultDisplay();
+                    const std::string fallback = display ? display : std::string();
+                    said.push_back(ftk::Format(
+                        "The OCIO display \"{0}\" is not in the configuration; "
+                        "\"{1}\" is used.").
+                        arg(options.display).
+                        arg(fallback));
+                    options.display = fallback;
+                    const char* view = p.ocioConfig->getDefaultView(fallback.c_str());
+                    options.view = view ? view : std::string();
+                }
+                else if (!options.display.empty() && !options.view.empty())
+                {
+                    bool viewFound = false;
+                    for (int i = 0; i < p.ocioConfig->getNumViews(options.display.c_str()); ++i)
+                    {
+                        viewFound |= options.view == p.ocioConfig->getView(options.display.c_str(), i);
+                    }
+                    if (!viewFound)
+                    {
+                        const char* view = p.ocioConfig->getDefaultView(options.display.c_str());
+                        const std::string fallback = view ? view : std::string();
+                        said.push_back(ftk::Format(
+                            "The OCIO view \"{0}\" is not in the display \"{1}\"; "
+                            "\"{2}\" is used.").
+                            arg(options.view).
+                            arg(options.display).
+                            arg(fallback));
+                        options.view = fallback;
+                    }
+                }
+
+                if (!options.look.empty() &&
+                    !p.ocioConfig->getLook(options.look.c_str()))
+                {
+                    said.push_back(ftk::Format(
+                        "The OCIO look \"{0}\" is not in the configuration; "
+                        "none is used.").
+                        arg(options.look));
+                    options.look = std::string();
+                }
+            }
+            catch (const std::exception&)
+            {}
+            // Said when it would have shown: options that are off change
+            // nothing on the screen.
+            if (options.enabled)
+            {
+                if (auto logSystem = p.logSystem.lock())
+                {
+                    for (const auto& i : said)
+                    {
+                        logSystem->print(
+                            "djv::models::ColorModel",
+                            i,
+                            ftk::LogType::Warning);
+                    }
+                }
+            }
 #endif // TLRENDER_OCIO
         }
 

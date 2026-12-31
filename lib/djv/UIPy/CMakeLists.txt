@@ -11,6 +11,7 @@ set(SOURCE
     Init.cpp
     InfoWidget.cpp
     MagnifyWidget.cpp
+    ScopeWidget.cpp
     SeparateAudioDialog.cpp
     SettingsWidgets.cpp
     SpeedPopup.cpp
@@ -47,7 +48,7 @@ set_target_properties(djvUIPy PROPERTIES FOLDER lib)
 set_target_properties(djvUIPy PROPERTIES PUBLIC_HEADER "${HEADERS}")
 
 install(TARGETS djvUIPy
-    ARCHIVE DESTINATION lib COMPONENT dev
-    LIBRARY DESTINATION lib
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT dev
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     RUNTIME DESTINATION bin
     PUBLIC_HEADER DESTINATION include/djv/UIPy COMPONENT dev)

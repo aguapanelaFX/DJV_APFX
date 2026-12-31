@@ -3,6 +3,8 @@
 
 #include <djv/App/ReviewActions.h>
 
+#include <djv/UI/Tooltips.h>
+
 #include <djv/App/App.h>
 #include <djv/App/MainWindow.h>
 #include <djv/Models/AnnotationsModel.h>
@@ -28,6 +30,9 @@ namespace djv
             std::shared_ptr<ftk::ListObserver<std::shared_ptr<models::FilesModelItem> > > filesObserver;
             std::shared_ptr<ftk::Observer<models::DrawTool> > toolObserver;
             std::shared_ptr<ftk::Observer<bool> > enabledObserver;
+            std::shared_ptr<ftk::Observer<bool> > onionSkinObserver;
+            std::shared_ptr<ftk::Observer<bool> > constrainObserver;
+            std::shared_ptr<ftk::Observer<bool> > textBackgroundObserver;
             std::shared_ptr<ftk::Observer<bool> > hasUndoObserver;
             std::shared_ptr<ftk::Observer<bool> > hasRedoObserver;
             std::shared_ptr<ftk::ListObserver<int> > markersObserver;
@@ -48,7 +53,7 @@ namespace djv
             auto appWeak = std::weak_ptr<App>(app);
             _addCommand(
                 "Open",
-                "Open a review, replacing the current session.",
+                ui::tooltip("Review/Open"),
                 [appWeak](const nlohmann::json&)
                 {
                     if (auto app = appWeak.lock())
@@ -59,7 +64,7 @@ namespace djv
 
             _addCommand(
                 "Save",
-                "Save the current session as a review.",
+                ui::tooltip("Review/Save"),
                 [appWeak](const nlohmann::json&)
                 {
                     if (auto app = appWeak.lock())
@@ -70,7 +75,7 @@ namespace djv
 
             _addCommand(
                 "SaveAs",
-                "Save the current session as a new review.",
+                ui::tooltip("Review/SaveAs"),
                 [appWeak](const nlohmann::json&)
                 {
                     if (auto app = appWeak.lock())
@@ -81,8 +86,7 @@ namespace djv
 
             _addCommand(
                 "Import",
-                "Import an OTIO timeline as a review: it becomes the "
-                "review's first file, and its markers become the feedback.",
+                ui::tooltip("Review/Import"),
                 [appWeak](const nlohmann::json&)
                 {
                     if (auto app = appWeak.lock())
@@ -93,7 +97,7 @@ namespace djv
 
             _addCommand(
                 "Export",
-                "Write the review's markers to an OTIO file.",
+                ui::tooltip("Review/Export"),
                 [appWeak](const nlohmann::json&)
                 {
                     if (auto app = appWeak.lock())
@@ -104,7 +108,7 @@ namespace djv
 
             _addCommand(
                 "Close",
-                "Close the review and reset to the startup state.",
+                ui::tooltip("Review/Close"),
                 [appWeak](const nlohmann::json&)
                 {
                     if (auto app = appWeak.lock())
@@ -118,7 +122,7 @@ namespace djv
             // the same as the review tool's own buttons.
             _addCheckCommand(
                 "Draw",
-                "Draw strokes on the frame.",
+                ui::tooltip("Review/Draw"),
                 [appWeak](const nlohmann::json& args)
                 {
                     const bool value = args.at("value").get<bool>();
@@ -137,9 +141,88 @@ namespace djv
                     }
                 });
 
+            // The shapes and text work as the pen does: selecting one turns
+            // drawing on with it, and turning the active one off gives the
+            // mouse back.
+            const std::vector<std::pair<std::string, models::DrawTool> > tools =
+            {
+                { "Line", models::DrawTool::Line },
+                { "Arrow", models::DrawTool::Arrow },
+                { "Rectangle", models::DrawTool::Rectangle },
+                { "Ellipse", models::DrawTool::Ellipse },
+                { "Text", models::DrawTool::Text },
+                { "Select", models::DrawTool::Select }
+            };
+            const std::map<std::string, std::string> toolDocs =
+            {
+                { "Line", "Draw lines on the frame." },
+                { "Arrow", "Draw arrows on the frame." },
+                { "Rectangle", "Draw rectangles on the frame." },
+                { "Ellipse", "Draw ellipses on the frame." },
+                { "Text", "Write text on the frame." },
+                { "Select", "Select a stroke on the frame, to move, change, or remove it." }
+            };
+            for (const auto& i : tools)
+            {
+                const models::DrawTool tool = i.second;
+                _addCheckCommand(
+                    i.first,
+                    toolDocs.at(i.first),
+                    [appWeak, tool](const nlohmann::json& args)
+                    {
+                        const bool value = args.at("value").get<bool>();
+                        if (auto app = appWeak.lock())
+                        {
+                            auto drawModel = app->getDrawModel();
+                            if (value)
+                            {
+                                drawModel->setTool(tool);
+                                drawModel->setEnabled(true);
+                            }
+                            else if (tool == drawModel->getTool())
+                            {
+                                drawModel->setEnabled(false);
+                            }
+                        }
+                    });
+            }
+
+            _addCheckCommand(
+                "OnionSkin",
+                ui::tooltip("Review/OnionSkin"),
+                [appWeak](const nlohmann::json& args)
+                {
+                    if (auto app = appWeak.lock())
+                    {
+                        app->getDrawModel()->setOnionSkin(args.at("value").get<bool>());
+                    }
+                });
+
+            _addCheckCommand(
+                "Constrain",
+                ui::tooltip("Review/Constrain"),
+                [appWeak](const nlohmann::json& args)
+                {
+                    if (auto app = appWeak.lock())
+                    {
+                        app->getDrawModel()->setConstrain(args.at("value").get<bool>());
+                    }
+                });
+
+            _addCheckCommand(
+                "TextBackground",
+                ui::tooltip("Review/TextBackground"),
+                [appWeak](const nlohmann::json& args)
+                {
+                    if (auto app = appWeak.lock())
+                    {
+                        app->getDrawModel()->setTextBackground(args.at("value").get<bool>());
+                    }
+                });
+
             _addCheckCommand(
                 "Erase",
-                "Erase the strokes you touch.",
+                ui::tooltip("Review/Erase"),
                 [appWeak](const nlohmann::json& args)
                 {
                     const bool value = args.at("value").get<bool>();
@@ -160,7 +243,7 @@ namespace djv
 
             _addCommand(
                 "Undo",
-                "Undo drawing.",
+                ui::tooltip("Review/Undo"),
                 [appWeak](const nlohmann::json&)
                 {
                     if (auto app = appWeak.lock())
@@ -171,7 +254,7 @@ namespace djv
 
             _addCommand(
                 "Redo",
-                "Redo drawing.",
+                ui::tooltip("Review/Redo"),
                 [appWeak](const nlohmann::json&)
                 {
                     if (auto app = appWeak.lock())
@@ -182,7 +265,7 @@ namespace djv
 
             _addCommand(
                 "ClearDrawing",
-                "Remove every stroke on the current frame.",
+                ui::tooltip("Review/ClearDrawing"),
                 [appWeak](const nlohmann::json&)
                 {
                     if (auto app = appWeak.lock())
@@ -209,8 +292,7 @@ namespace djv
             // survive the marker unification.
             _addCommand(
                 "AddNote",
-                "Open the review tool and add a marker about the current "
-                "frame, edited in place.",
+                ui::tooltip("Review/AddNote"),
                 [mainWindowWeak](const nlohmann::json&)
                 {
                     if (auto mainWindow = mainWindowWeak.lock())
@@ -221,8 +303,7 @@ namespace djv
 
             _addCommand(
                 "AddRange",
-                "Open the review tool and add a marker for the timeline "
-                "in/out points, edited in place.",
+                ui::tooltip("Review/AddRange"),
                 [mainWindowWeak](const nlohmann::json&)
                 {
                     if (auto mainWindow = mainWindowWeak.lock())
@@ -236,7 +317,7 @@ namespace djv
             // them by hand over a long timeline is the slow part.
             _addCommand(
                 "PrevFrame",
-                "Go to the previous frame with a marker or a drawing.",
+                ui::tooltip("Review/PrevFrame"),
                 [appWeak](const nlohmann::json&)
                 {
                     if (auto app = appWeak.lock())
@@ -247,7 +328,7 @@ namespace djv
 
             _addCommand(
                 "NextFrame",
-                "Go to the next frame with a marker or a drawing.",
+                ui::tooltip("Review/NextFrame"),
                 [appWeak](const nlohmann::json&)
                 {
                     if (auto app = appWeak.lock())
@@ -271,20 +352,54 @@ namespace djv
             _actions["Import"] = ftk::Action::create(
                 "Import...",
                 _command("Import"));
+            // What is exported, and to what: the review itself is saved.
             _actions["Export"] = ftk::Action::create(
-                "Export...",
+                "Export Markers (.otio)...",
                 _command("Export"));
             _actions["Close"] = ftk::Action::create(
                 "Close",
                 _command("Close"));
             _actions["Draw"] = ftk::Action::create(
-                "Draw",
+                "Pen",
                 "DrawTool",
                 _checkCommand("Draw"));
+            _actions["Line"] = ftk::Action::create(
+                "Line",
+                "DrawLine",
+                _checkCommand("Line"));
+            _actions["Arrow"] = ftk::Action::create(
+                "Arrow",
+                "DrawArrow",
+                _checkCommand("Arrow"));
+            _actions["Rectangle"] = ftk::Action::create(
+                "Rectangle",
+                "DrawRectangle",
+                _checkCommand("Rectangle"));
+            _actions["Ellipse"] = ftk::Action::create(
+                "Ellipse",
+                "DrawEllipse",
+                _checkCommand("Ellipse"));
+            _actions["Text"] = ftk::Action::create(
+                "Text",
+                "DrawText",
+                _checkCommand("Text"));
             _actions["Erase"] = ftk::Action::create(
-                "Erase",
+                "Eraser",
                 "Eraser",
                 _checkCommand("Erase"));
+            _actions["Select"] = ftk::Action::create(
+                "Select",
+                "DrawSelect",
+                _checkCommand("Select"));
+            _actions["OnionSkin"] = ftk::Action::create(
+                "Onion Skin",
+                _checkCommand("OnionSkin"));
+            _actions["Constrain"] = ftk::Action::create(
+                "Square and Straight Shapes",
+                _checkCommand("Constrain"));
+            _actions["TextBackground"] = ftk::Action::create(
+                "Text Background",
+                _checkCommand("TextBackground"));
             _actions["Undo"] = ftk::Action::create(
                 "Undo Drawing",
                 "Undo",
@@ -317,38 +432,36 @@ namespace djv
             // buttons bind to them, and the shortcut suffix follows the
             // bindings.
             _tooltips["Draw"] =
-                "Draw strokes.\n"
-                "\n"
-                "Click again to stop drawing.";
+                ui::tooltip("Review/DrawMenu");
+            _tooltips["Line"] =
+                ui::tooltip("Review/LineMenu");
+            _tooltips["Arrow"] =
+                ui::tooltip("Review/ArrowMenu");
+            _tooltips["Rectangle"] =
+                ui::tooltip("Review/RectangleMenu");
+            _tooltips["Ellipse"] =
+                ui::tooltip("Review/EllipseMenu");
+            _tooltips["Text"] =
+                ui::tooltip("Review/TextMenu");
             _tooltips["Erase"] =
-                "Erase the strokes you touch.\n"
-                "\n"
-                "Click again to stop.";
-            _tooltips["ClearDrawing"] = "Remove every stroke on this frame.";
+                ui::tooltip("Review/EraseMenu");
+            _tooltips["Select"] =
+                ui::tooltip("Review/SelectMenu");
+            _tooltips["OnionSkin"] =
+                ui::tooltip("Review/OnionSkinMenu");
+            _tooltips["Constrain"] =
+                ui::tooltip("Review/ConstrainMenu");
+            _tooltips["TextBackground"] =
+                ui::tooltip("Review/TextBackgroundMenu");
+            _tooltips["ClearDrawing"] = ui::tooltip("Review/ClearDrawingMenu");
             _tooltips["AddNote"] =
-                "Add a marker about the current frame, written in place.";
+                ui::tooltip("Review/AddNoteMenu");
             _tooltips["AddRange"] =
-                "Add a marker for the timeline in/out points, written in "
-                "place.";
+                ui::tooltip("Review/AddRangeMenu");
 
             // Register the shortcuts.
-            // Alt rather than Shift on the command modifier: Shift+Ctrl+O is
-            // "Open with audio", and Shift+Ctrl+S is free but keeping the pair
-            // symmetrical is worth more than reusing it.
-            _addShortcut(
-                "Open",
-                "Open review",
-                ftk::KeyShortcut(
-                    ftk::Key::O,
-                    static_cast<int>(ftk::KeyModifier::Alt) |
-                    static_cast<int>(ftk::commandKeyModifier)));
-            _addShortcut(
-                "Save",
-                "Save review",
-                ftk::KeyShortcut(
-                    ftk::Key::S,
-                    static_cast<int>(ftk::KeyModifier::Alt) |
-                    static_cast<int>(ftk::commandKeyModifier)));
+            _addShortcut("Open", "Open review");
+            _addShortcut("Save", "Save review");
             _addShortcut("SaveAs", "Save review as");
             _addShortcut("Import", "Import a timeline");
             _addShortcut("Export", "Export markers");
@@ -357,45 +470,23 @@ namespace djv
             // being worked out with the users (#838). The actions are in the
             // shortcuts editor, so any key can be bound today.
             _addShortcut("Draw", "Draw strokes");
+            _addShortcut("Line", "Draw lines");
+            _addShortcut("Arrow", "Draw arrows");
+            _addShortcut("Rectangle", "Draw rectangles");
+            _addShortcut("Ellipse", "Draw ellipses");
+            _addShortcut("Text", "Write text");
             _addShortcut("Erase", "Erase strokes");
-            _addShortcut(
-                "Undo",
-                "Undo drawing",
-                ftk::KeyShortcut(ftk::Key::Z, static_cast<int>(ftk::commandKeyModifier)));
-            // Ctrl+Y as well where that is the convention; macOS has only the
-            // one.
-#if defined(__APPLE__)
-            const ftk::KeyShortcut redoSecondary;
-#else // __APPLE__
-            const ftk::KeyShortcut redoSecondary(
-                ftk::Key::Y,
-                static_cast<int>(ftk::KeyModifier::Control));
-#endif // __APPLE__
-            _addShortcut(
-                "Redo",
-                "Redo drawing",
-                ftk::KeyShortcut(
-                    ftk::Key::Z,
-                    static_cast<int>(ftk::KeyModifier::Shift) |
-                    static_cast<int>(ftk::commandKeyModifier)),
-                redoSecondary);
+            _addShortcut("Select", "Select strokes");
+            _addShortcut("OnionSkin", "Onion skin");
+            _addShortcut("Constrain", "Square and straight shapes");
+            _addShortcut("TextBackground", "Text background");
+            _addShortcut("Undo", "Undo drawing");
+            _addShortcut("Redo", "Redo drawing");
             _addShortcut("ClearDrawing", "Clear drawing");
             _addShortcut("AddNote", "Add a marker");
             _addShortcut("AddRange", "Add a range");
-            // Shift and Control on the arrows are already taken by the X10 and
-            // X100 frame steps.
-            _addShortcut(
-                "PrevFrame",
-                "Previous marker",
-                ftk::KeyShortcut(
-                    ftk::Key::Left,
-                    static_cast<int>(ftk::KeyModifier::Alt)));
-            _addShortcut(
-                "NextFrame",
-                "Next marker",
-                ftk::KeyShortcut(
-                    ftk::Key::Right,
-                    static_cast<int>(ftk::KeyModifier::Alt)));
+            _addShortcut("PrevFrame", "Previous marker");
+            _addShortcut("NextFrame", "Next marker");
 
             _shortcutsUpdate(app->getSettingsModel()->getShortcuts());
 
@@ -411,6 +502,26 @@ namespace djv
                 });
 
             auto drawModel = app->getDrawModel();
+            // The menu's checks follow the settings however they change.
+            p.onionSkinObserver = ftk::Observer<bool>::create(
+                drawModel->observeOnionSkin(),
+                [this](bool value)
+                {
+                    _actions["OnionSkin"]->setChecked(value);
+                });
+            p.constrainObserver = ftk::Observer<bool>::create(
+                drawModel->observeConstrain(),
+                [this](bool value)
+                {
+                    _actions["Constrain"]->setChecked(value);
+                });
+            p.textBackgroundObserver = ftk::Observer<bool>::create(
+                drawModel->observeTextBackground(),
+                [this](bool value)
+                {
+                    _actions["TextBackground"]->setChecked(value);
+                });
+
             p.toolObserver = ftk::Observer<models::DrawTool>::create(
                 drawModel->observeTool(),
                 [this, appWeak](models::DrawTool)
@@ -517,10 +628,24 @@ namespace djv
             auto drawModel = app->getDrawModel();
             const bool enabled = drawModel->isEnabled();
             const models::DrawTool tool = drawModel->getTool();
-            _actions["Draw"]->setChecked(
-                enabled && models::DrawTool::Pen == tool);
-            _actions["Erase"]->setChecked(
-                enabled && models::DrawTool::Eraser == tool);
+            // Every tool's action, so that the one left checked by the tool
+            // before does not take its next shortcut press to uncheck it
+            // (#981).
+            const std::vector<std::pair<std::string, models::DrawTool> > tools =
+            {
+                { "Draw", models::DrawTool::Pen },
+                { "Erase", models::DrawTool::Eraser },
+                { "Line", models::DrawTool::Line },
+                { "Arrow", models::DrawTool::Arrow },
+                { "Rectangle", models::DrawTool::Rectangle },
+                { "Ellipse", models::DrawTool::Ellipse },
+                { "Text", models::DrawTool::Text },
+                { "Select", models::DrawTool::Select }
+            };
+            for (const auto& i : tools)
+            {
+                _actions[i.first]->setChecked(enabled && i.second == tool);
+            }
         }
 
         void ReviewActions::_markersUpdate()

@@ -32,6 +32,8 @@ namespace djv
             std::shared_ptr<ftk::Observer<std::shared_ptr<FilesModelItem> > > aObserver;
             std::shared_ptr<ftk::Observable<tl::CompareOptions> > compareOptions;
             std::shared_ptr<ftk::Observable<tl::CompareTime> > compareTime;
+            std::shared_ptr<ftk::Observable<bool> > wipeHandles;
+            std::shared_ptr<ftk::Observable<std::optional<StoredFrame> > > storedFrame;
         };
 
         void FilesModel::_init(const std::shared_ptr<ftk::Settings>& settings)
@@ -74,6 +76,10 @@ namespace djv
             tl::CompareTime compareTime = tl::CompareTime::First;
             from_string(s, compareTime);
             p.compareTime = ftk::Observable<tl::CompareTime>::create(compareTime);
+            bool wipeHandles = true;
+            p.settings->getT(settingsKeys::filesCompareWipeHandles, wipeHandles);
+            p.wipeHandles = ftk::Observable<bool>::create(wipeHandles);
+            p.storedFrame = ftk::Observable<std::optional<StoredFrame> >::create();
         }
 
         FilesModel::FilesModel() :
@@ -96,6 +102,7 @@ namespace djv
                 settingsKeys::filesCompareDifferenceGain, compareOptions.differenceGain);
             p.settings->setT(settingsKeys::filesCompareSameSize, compareOptions.sameSize);
             p.settings->set(settingsKeys::filesCompareTime, to_string(p.compareTime->get()));
+            p.settings->setT(settingsKeys::filesCompareWipeHandles, p.wipeHandles->get());
         }
 
         std::shared_ptr<FilesModel> FilesModel::create(const std::shared_ptr<ftk::Settings>& settings)
@@ -750,9 +757,31 @@ namespace djv
         void FilesModel::setCompareOptions(const tl::CompareOptions& value)
         {
             FTK_P();
+            const tl::Compare previous = p.compareOptions->get().compare;
             if (p.compareOptions->setIfChanged(value))
             {
                 auto b = p.b->get();
+                // Turning the tiles on shows every file that is open: all of
+                // the others become "B" files, in their order, where there
+                // was the one the other modes compare with or none. Only two
+                // were tiled before, with the rest left to add by hand (#997).
+                // What is restored with several "B" files of its own -- a
+                // review, a playlist -- sets them after this.
+                if (tl::Compare::Tile == value.compare &&
+                    previous != tl::Compare::Tile &&
+                    b.size() <= 1 &&
+                    p.files->getSize() > 1)
+                {
+                    b.clear();
+                    const auto& a = p.a->get();
+                    for (const auto& file : p.files->get())
+                    {
+                        if (file != a)
+                        {
+                            b.push_back(file);
+                        }
+                    }
+                }
                 switch (value.compare)
                 {
                 case tl::Compare::None:
@@ -825,6 +854,47 @@ namespace djv
         {
             FTK_P();
             p.compareTime->setIfChanged(value);
+        }
+
+        bool FilesModel::getWipeHandles() const
+        {
+            return _p->wipeHandles->get();
+        }
+
+        std::shared_ptr<ftk::IObservable<bool> > FilesModel::observeWipeHandles() const
+        {
+            return _p->wipeHandles;
+        }
+
+        void FilesModel::setWipeHandles(bool value)
+        {
+            _p->wipeHandles->setIfChanged(value);
+        }
+
+        const std::optional<StoredFrame>& FilesModel::getFrameStore() const
+        {
+            return _p->storedFrame->get();
+        }
+
+        std::shared_ptr<ftk::IObservable<std::optional<StoredFrame> > > FilesModel::observeFrameStore() const
+        {
+            return _p->storedFrame;
+        }
+
+        void FilesModel::setFrameStore(const std::optional<StoredFrame>& value)
+        {
+            _p->storedFrame->setIfChanged(value);
+        }
+
+        std::optional<tl::VideoFrame> FilesModel::getCompareFrameStore() const
+        {
+            FTK_P();
+            std::optional<tl::VideoFrame> out;
+            if (p.storedFrame->get().has_value())
+            {
+                out = p.storedFrame->get()->frame;
+            }
+            return out;
         }
 
         int FilesModel::_getIndex(const std::shared_ptr<FilesModelItem>& item) const

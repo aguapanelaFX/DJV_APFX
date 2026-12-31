@@ -46,6 +46,11 @@ namespace djv
             addAction(actions["Vertical"]);
             addAction(actions["Tile"]);
             addDivider();
+            addAction(actions["WipeHandles"]);
+            addDivider();
+            addAction(actions["StoreFrame"]);
+            addAction(actions["ClearFrameStore"]);
+            addDivider();
             p.menus["Time"] = addSubMenu("Sync by");
             const auto timeLabels = tl::getCompareTimeLabels();
             for (const auto& label : timeLabels)

@@ -7,7 +7,14 @@
 #include <ftk/UI/ColorWidgetSystem.h>
 
 #include <ftk/Core/OS.h>
+
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif // __APPLE__
 #include <ftk/UI/Settings.h>
+#if defined(FTK_GPU)
+#include <ftk/GPU/System.h>
+#endif // FTK_GPU
 #include <ftk/Core/Error.h>
 #include <ftk/Core/Path.h>
 #include <ftk/Core/String.h>
@@ -52,11 +59,46 @@ namespace djv
             "Seq",
             "Movie");
 
+        FTK_ENUM_IMPL(
+            ExportSeqFrames,
+            "In/Out Range",
+            "Markers");
+
+        FTK_ENUM_IMPL(
+            DecodeSize,
+            "Automatic",
+            "Full",
+            "Half",
+            "Quarter",
+            "Eighth");
+
+        tl::IOOptions getOptions(DecodeSize value)
+        {
+            tl::IOOptions out;
+            switch (value)
+            {
+            case DecodeSize::Full: out = tl::getOptions(tl::DecodeSize::Full); break;
+            case DecodeSize::Half: out = tl::getOptions(tl::DecodeSize::Half); break;
+            case DecodeSize::Quarter: out = tl::getOptions(tl::DecodeSize::Quarter); break;
+            case DecodeSize::Eighth: out = tl::getOptions(tl::DecodeSize::Eighth); break;
+            default: break;
+            }
+            return out;
+        }
+
         ShortcutsSettings::ShortcutsSettings()
         {}
 
         FTK_ENUM_IMPL(
             MouseAction,
+            "Pan View",
+            "Compare Wipe",
+            "Pick",
+            "Frame Shuttle");
+
+        FTK_ENUM_IMPL(
+            MouseTool,
+            "None",
             "Pan View",
             "Compare Wipe",
             "Pick",
@@ -117,12 +159,14 @@ namespace djv
             std::shared_ptr<ftk::Observable<tl::ui::ThumbnailCacheOptions> > thumbnailCache;
             std::shared_ptr<ftk::Observable<ExportSettings> > exportSettings;
             std::shared_ptr<ftk::Observable<FileBrowserSettings> > fileBrowser;
+            bool nativeFileDialogAllowed = true;
             std::shared_ptr<ftk::Observable<ImageSeqSettings> > imageSeq;
             std::shared_ptr<ftk::Observable<OTIOSettings> > otio;
             std::shared_ptr<ftk::Observable<ShortcutsSettings> > shortcuts;
             std::shared_ptr<ftk::Observable<MiscSettings> > misc;
             std::shared_ptr<ftk::Observable<MouseSettings> > mouse;
             std::shared_ptr<ftk::Observable<PlaybackSettings> > playback;
+            std::shared_ptr<ftk::Observable<ReviewSettings> > review;
             std::shared_ptr<ftk::Observable<StyleSettings> > style;
             std::shared_ptr<ftk::Observable<TimelineSettings> > timeline;
             std::shared_ptr<ftk::Observable<WindowSettings> > window;
@@ -191,6 +235,9 @@ namespace djv
                 { "Misc", settingsKeys::misc },
                 { "Mouse", settingsKeys::mouse },
                 { "Playback", settingsKeys::playback },
+                // Not "/Review": the recent reviews already live under it,
+                // and a group written there as a whole took them with it.
+                { "Review", settingsKeys::reviewSettings },
                 { "Style", settingsKeys::style },
                 { "Timeline", settingsKeys::timeline },
                 { "Window", settingsKeys::window },
@@ -322,6 +369,12 @@ namespace djv
 
             MiscSettings misc;
             settings->getT(keys["Misc"], misc);
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+            // Nothing hovers on a tablet: a tooltip comes up under a
+            // finger about to tap. Off whatever the settings say, and the
+            // checkbox for it is disabled there.
+            misc.tooltipsEnabled = false;
+#endif // TARGET_OS_IPHONE
             p.misc = ftk::Observable<MiscSettings>::create(misc);
 
             MouseSettings mouse;
@@ -331,21 +384,61 @@ namespace djv
             PlaybackSettings playback;
             settings->getT(keys["Playback"], playback);
             p.playback = ftk::Observable<PlaybackSettings>::create(playback);
+            ReviewSettings review;
+            settings->getT(keys["Review"], review);
+            p.review = ftk::Observable<ReviewSettings>::create(review);
 
             StyleSettings style;
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+            // A quarter larger than the display's own scale, which is the
+            // desktop's size under a finger: the iPad's displays are all
+            // at two, and two and a half was the size that felt right on
+            // a 10.5 inch one, with room left to lay the window out.
+            style.displayScale = 2.5F;
+#endif // TARGET_OS_IPHONE
             settings->getT(keys["Style"], style);
             p.style = ftk::Observable<StyleSettings>::create(style);
 
             TimelineSettings timeline;
             settings->getT(keys["Timeline"], timeline);
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+            // Nothing hovers on a tablet: the timeline's preview of the
+            // frame under the cursor, like a tooltip (see the misc
+            // settings above), comes up under a finger that is scrubbing
+            // or about to tap. Off whatever the settings say, and the
+            // menu item for it is disabled there.
+            timeline.preview = false;
+#endif // TARGET_OS_IPHONE
             p.timeline = ftk::Observable<TimelineSettings>::create(timeline);
 
             WindowSettings window;
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+            // The tablet's layout: the menu bar, the view tool bar, which
+            // holds the mouse tools a touch screen chooses in place of
+            // modifier keys, the tab bar, the picture, the timeline and
+            // the playback controls, with the other tool bars and the
+            // status bar off, since a 10 inch screen at a touch scale has
+            // no room for a row of each. Every one of them can be turned
+            // on from the Window menu. The tools take more of the width,
+            // since what is left at the desktop's split is too narrow for
+            // a form.
+            window.fileToolBar = false;
+            window.compareToolBar = false;
+            window.windowToolBar = false;
+            window.toolsToolBar = false;
+            window.statusToolBar = false;
+            window.splitter2 = .6F;
+#endif // TARGET_OS_IPHONE
             settings->getT(keys["Window"], window);
             p.window = ftk::Observable<WindowSettings>::create(window);
 
 #if defined(TLRENDER_FFMPEG_PLUGIN)
             tl::ffmpeg::Options ffmpeg;
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+            // The GPU decodes what it can: on a tablet that is the
+            // difference between playing and not.
+            ffmpeg.hwAccel = true;
+#endif // TARGET_OS_IPHONE
             settings->getT(keys["FFmpeg"], ffmpeg);
             p.ffmpeg = ftk::Observable<tl::ffmpeg::Options>::create(ffmpeg);
 #endif // TLRENDER_FFMPEG_PLUGIN
@@ -443,6 +536,7 @@ namespace djv
             p.settings->setT(keys["Misc"], p.misc->get());
             p.settings->setT(keys["Mouse"], p.mouse->get());
             p.settings->setT(keys["Playback"], p.playback->get());
+            p.settings->setT(keys["Review"], p.review->get());
             p.settings->setT(keys["Style"], p.style->get());
             p.settings->setT(keys["Timeline"], p.timeline->get());
             p.settings->setT(keys["Window"], p.window->get());
@@ -464,7 +558,12 @@ namespace djv
         {
             FTK_P();
             setAudio(AudioSettings());
-            setCache(tl::PlayerCacheOptions());
+            // The cache a first start has, sized to this machine: the
+            // library's default is four gigabytes whatever it holds.
+            tl::PlayerCacheOptions cache = getDefaultCache();
+            cache.videoGB = std::min(cache.videoGB, getMaxCacheGB());
+            cache.audioGB = std::min(cache.audioGB, getMaxCacheGB());
+            setCache(cache);
             setThumbnailCache(tl::ui::ThumbnailCacheOptions());
             setExport(ExportSettings());
             setFileBrowser(FileBrowserSettings());
@@ -476,6 +575,7 @@ namespace djv
             setMisc(miscSettings);
             setMouse(MouseSettings());
             setPlayback(PlaybackSettings());
+            setReview(ReviewSettings());
             setStyle(StyleSettings());
             setTimeline(TimelineSettings());
             setWindow(WindowSettings());
@@ -497,16 +597,34 @@ namespace djv
             // operating system and whatever else is open. A cache larger
             // than this can only end with the machine swapping.
             const float ramGB = static_cast<float>(ftk::getSysInfo().ramGB);
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+            // iOS kills an application long before that: a quarter of the
+            // memory, twice the default, with the decoders' frame pools
+            // able to hold as much again.
+            return std::max(ramGB / 4.F, .25F);
+#else // TARGET_OS_IPHONE
             return std::max(ramGB - 2.F, 1.F);
+#endif // TARGET_OS_IPHONE
         }
 
         tl::PlayerCacheOptions SettingsModel::getDefaultCache()
         {
             tl::PlayerCacheOptions out;
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+            // iOS kills an application that takes much of the memory. An
+            // eighth of it for video: the hardware decoders' frame pools
+            // can hold as much again, and the whole must stay under the
+            // limit, about three quarters of the memory. Audio in
+            // proportion.
+            const float ramGB = static_cast<float>(ftk::getSysInfo().ramGB);
+            out.videoGB = std::max(ramGB / 8.F, .25F);
+            out.audioGB = std::max(ramGB / 32.F, .0625F);
+#else // TARGET_OS_IPHONE
             // A quarter of what is there for it, which is a cache worth
             // having on a workstation and not a problem on a laptop; the
             // default was the same four gigabytes whatever the machine had.
             out.videoGB = std::max(getMaxCacheGB() / 4.F, 1.F);
+#endif // TARGET_OS_IPHONE
             return out;
         }
 
@@ -595,10 +713,24 @@ namespace djv
                 if (auto context = p.context.lock())
                 {
                     auto fileBrowserSystem = context->getSystem<ftk::FileBrowserSystem>();
-                    fileBrowserSystem->setNativeFileDialog(value.nativeFileDialog);
+                    fileBrowserSystem->setNativeFileDialog(
+                        p.nativeFileDialogAllowed && value.nativeFileDialog);
                     fileBrowserSystem->setFloating(value.floating);
                     fileBrowserSystem->setPinned(value.pinned);
                 }
+            }
+        }
+
+        void SettingsModel::setNativeFileDialogAllowed(bool value)
+        {
+            FTK_P();
+            if (value == p.nativeFileDialogAllowed)
+                return;
+            p.nativeFileDialogAllowed = value;
+            if (auto context = p.context.lock())
+            {
+                context->getSystem<ftk::FileBrowserSystem>()->setNativeFileDialog(
+                    value && p.fileBrowser->get().nativeFileDialog);
             }
         }
 
@@ -713,6 +845,21 @@ namespace djv
         void SettingsModel::setPlayback(const PlaybackSettings& value)
         {
             _p->playback->setIfChanged(value);
+        }
+
+        const ReviewSettings& SettingsModel::getReview() const
+        {
+            return _p->review->get();
+        }
+
+        std::shared_ptr<ftk::IObservable<ReviewSettings> > SettingsModel::observeReview() const
+        {
+            return _p->review;
+        }
+
+        void SettingsModel::setReview(const ReviewSettings& value)
+        {
+            _p->review->setIfChanged(value);
         }
 
         const StyleSettings& SettingsModel::getStyle() const
@@ -836,7 +983,32 @@ namespace djv
 #if defined(TLRENDER_USD)
             out = tl::merge(out, tl::usd::getOptions(p.usd->get()));
 #endif // TLRENDER_USD
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+            // The decoded frames stay on the GPU, where the renderer
+            // draws the decoder's own buffer; see the "Texture" option.
+            // Two frames read ahead in each reader rather than four: a
+            // 4K frame is twelve megabytes, there are as many readers as
+            // clips played lately, and the player's cache is the one
+            // that matters.
+            out["Texture"] = "1";
+            out["FFmpeg/VideoBufferSize"] = "2";
+#elif defined(__APPLE__) && defined(FTK_GPU)
+            // On the Mac as well, when the GPU renderer draws: it makes
+            // its textures over the decoder's buffer the same way, where
+            // OpenGL has no way to. Asked each time rather than kept,
+            // since the renderer is chosen after the settings are read.
+            if (ftk::gpu::isEnabled())
+            {
+                out["Texture"] = "1";
+            }
+#endif // TARGET_OS_IPHONE
             return out;
+        }
+
+        tl::IOOptions SettingsModel::getPlayerIOOptions() const
+        {
+            FTK_P();
+            return tl::merge(getOptions(p.playback->get().decodeSize), getIOOptions());
         }
 
         void to_json(nlohmann::json& json, const AudioSettings& value)
@@ -853,6 +1025,33 @@ namespace djv
             const std::string num = path.getNum();
             return !num.empty() &&
                 std::string::npos == num.find_first_not_of('#');
+        }
+
+        ftk::Path getExportPath(
+            const ExportSettings& settings,
+            ExportFileType fileType,
+            const std::string& fileName)
+        {
+            std::string name;
+            switch (fileType)
+            {
+            case ExportFileType::Image:
+                name = settings.imageFileName + settings.imageExt;
+                break;
+            case ExportFileType::Seq:
+                name = settings.seqFileName + settings.seqExt;
+                break;
+            case ExportFileType::Movie:
+                name = settings.movieFileName + settings.movieExt;
+                break;
+            default: break;
+            }
+            ftk::PathOptions pathOptions;
+            if (!isFrameTemplate(ftk::Path(name)))
+            {
+                pathOptions.seqMaxDigits = 0;
+            }
+            return ftk::Path(settings.dir, fileName, pathOptions);
         }
 
         // A name typed or pasted with one of the extensions on it takes
@@ -967,8 +1166,10 @@ namespace djv
             json["ImageExt"] = value.imageExt;
             json["MovieExt"] = value.movieExt;
             json["MoviePreset"] = value.moviePreset;
+            json["BurnAnnotations"] = value.burnAnnotations;
             json["MovieAudioCodec"] = value.movieAudioCodec;
             json["SeqExt"] = value.seqExt;
+            json["SeqFrames"] = to_string(value.seqFrames);
         }
 
         void to_json(nlohmann::json& json, const FileBrowserSettings& value)
@@ -1025,6 +1226,7 @@ namespace djv
             {
                 to_json(json["Bindings"][to_string(i.first)], i.second);
             }
+            json["Tool"] = to_string(value.tool);
             for (const auto& i : value.wheelBindings)
             {
                 json["WheelBindings"][to_string(i.first)] = to_string(i.second);
@@ -1036,6 +1238,13 @@ namespace djv
         void to_json(nlohmann::json& json, const PlaybackSettings& value)
         {
             json["StartPlayback"] = value.startPlayback;
+            json["PlayEveryFrame"] = value.playEveryFrame;
+            json["DecodeSize"] = to_string(value.decodeSize);
+        }
+
+        void to_json(nlohmann::json& json, const ReviewSettings& value)
+        {
+            json["Author"] = value.author;
         }
 
         void to_json(nlohmann::json& json, const StyleSettings& value)
@@ -1155,6 +1364,10 @@ namespace djv
             {
                 json.at("SeqExt").get_to(value.seqExt);
             }
+            if (json.contains("SeqFrames"))
+            {
+                from_string(json.at("SeqFrames").get<std::string>(), value.seqFrames);
+            }
             if (json.contains("MovieExt"))
             {
                 json.at("MovieExt").get_to(value.movieExt);
@@ -1162,6 +1375,10 @@ namespace djv
             if (json.contains("MoviePreset"))
             {
                 json.at("MoviePreset").get_to(value.moviePreset);
+            }
+            if (json.contains("BurnAnnotations"))
+            {
+                json.at("BurnAnnotations").get_to(value.burnAnnotations);
             }
             json.at("MovieAudioCodec").get_to(value.movieAudioCodec);
         }
@@ -1226,9 +1443,19 @@ namespace djv
         {
             for (auto i = json.at("Bindings").begin(); i != json.at("Bindings").end(); ++i)
             {
+                // An action this version does not know is skipped: it had
+                // been taken for the first one, whose binding it replaced.
                 MouseAction mouseAction = MouseAction::First;
-                from_string(i.key(), mouseAction);
-                from_json(i.value(), value.bindings[mouseAction]);
+                if (from_string(i.key(), mouseAction))
+                {
+                    from_json(i.value(), value.bindings[mouseAction]);
+                }
+            }
+            // Not required: settings written before the tool existed
+            // still load.
+            if (json.contains("Tool"))
+            {
+                from_string(json.at("Tool").get<std::string>(), value.tool);
             }
             // Not required: settings written before the wheel bindings
             // existed still load.
@@ -1252,6 +1479,20 @@ namespace djv
         void from_json(const nlohmann::json& json, PlaybackSettings& value)
         {
             json.at("StartPlayback").get_to(value.startPlayback);
+            // Not required: settings written before it existed still load.
+            if (json.contains("PlayEveryFrame"))
+            {
+                json.at("PlayEveryFrame").get_to(value.playEveryFrame);
+            }
+            if (json.contains("DecodeSize"))
+            {
+                from_string(json.at("DecodeSize").get<std::string>(), value.decodeSize);
+            }
+        }
+
+        void from_json(const nlohmann::json& json, ReviewSettings& value)
+        {
+            json.at("Author").get_to(value.author);
         }
 
         void from_json(const nlohmann::json& json, ShortcutsSettings& value)

@@ -3,14 +3,18 @@
 
 #include <djv/Models/Review.h>
 
+#include <tlRender/Timeline/OTIOCompat.h>
 #include <tlRender/Timeline/OTIOVersion.h>
+#include <tlRender/Timeline/Player.h>
 #include <tlRender/UI/ItemOptions.h>
 
 #include <ftk/Core/Format.h>
 #include <ftk/Core/OS.h>
 #include <ftk/Core/Path.h>
+#include <ftk/Core/String.h>
 
 #include <opentimelineio/clip.h>
+#include <opentimelineio/externalReference.h>
 #include <opentimelineio/marker.h>
 #include <opentimelineio/stack.h>
 #include <opentimelineio/track.h>
@@ -23,6 +27,10 @@
 #include <random>
 #include <sstream>
 #include <stdexcept>
+
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 
 namespace djv
 {
@@ -188,20 +196,87 @@ namespace djv
             return ss.str();
         }
 
+        FTK_ENUM_IMPL(
+            ReviewTimes,
+            "timeline",
+            "media");
+
         bool reviewVersionSupported(int version)
         {
             return version <= reviewVersion;
         }
 
+        int reviewVersionFor(const Review& review)
+        {
+            // Version 2 is strokes that are shapes or text; a version 1 reader
+            // would draw those as ink between their points.
+            int out = 1;
+            for (const auto& annotation : review.annotations)
+            {
+                for (const auto& stroke : annotation.strokes)
+                {
+                    if (stroke.kind != ReviewStrokeKind::Freehand)
+                    {
+                        out = std::max(out, 2);
+                    }
+                }
+            }
+            // Version 3 is markers and drawings at their frames' own times
+            // where those are not the timeline's; a version 2 reader would
+            // take them for the timeline's, and put them on other frames.
+            // Where the two are the same the document reads the same as it
+            // always did.
+            if (ReviewTimes::Media == review.times && review.timesMapped)
+            {
+                const bool timed =
+                    std::any_of(
+                        review.annotations.begin(),
+                        review.annotations.end(),
+                        [](const ReviewAnnotation& value)
+                        {
+                            return value.time.has_value();
+                        }) ||
+                    std::any_of(
+                        review.markers.begin(),
+                        review.markers.end(),
+                        [](const ReviewMarker& value)
+                        {
+                            return value.range.has_value();
+                        });
+                if (timed)
+                {
+                    out = std::max(out, 3);
+                }
+            }
+            return out;
+        }
+
+        namespace
+        {
+            std::string author;
+        }
+
         std::string reviewAuthor()
         {
-            std::string out;
+            std::string out = author;
+#if !(defined(__APPLE__) && TARGET_OS_IPHONE)
+            // The iPad's user is the same for everyone ("mobile"): no
+            // name rather than that one.
+            if (out.empty())
+            {
 #if defined(_WIN32)
-            ftk::getEnv("USERNAME", out);
+                ftk::getEnv("USERNAME", out);
 #else
-            ftk::getEnv("USER", out);
+                ftk::getEnv("USER", out);
+#endif
+            }
 #endif
             return out;
+        }
+
+        void setReviewAuthor(const std::string& value)
+        {
+            author = value;
         }
 
         std::string timestamp()
@@ -339,6 +414,15 @@ namespace djv
             if (json.contains("openTools")) json.at("openTools").get_to(out.openTools);
         }
 
+        FTK_ENUM_IMPL(
+            ReviewStrokeKind,
+            "Freehand",
+            "Line",
+            "Arrow",
+            "Rectangle",
+            "Ellipse",
+            "Text");
+
         bool ReviewAnnotation::operator == (const ReviewAnnotation& other) const
         {
             return
@@ -358,6 +442,22 @@ namespace djv
         void to_json(nlohmann::json& json, const ReviewStroke& in)
         {
             json = nlohmann::json::object();
+            // Freehand ink is written as it always was, with no kind, so a
+            // document of nothing else is the same document version 1
+            // readers know.
+            if (in.kind != ReviewStrokeKind::Freehand)
+            {
+                json["kind"] = to_string(in.kind);
+            }
+            if (ReviewStrokeKind::Text == in.kind)
+            {
+                json["text"] = in.text;
+                json["textSize"] = in.textSize;
+                if (in.textBackground)
+                {
+                    json["textBackground"] = true;
+                }
+            }
             json["color"] = in.color;
             json["width"] = in.width;
             json["widthSpace"] = "image";
@@ -369,13 +469,38 @@ namespace djv
                 points.push_back(point.y);
             }
             json["points"] = points;
+            if (!in.pressures.empty())
+            {
+                json["pressures"] = in.pressures;
+            }
         }
 
         void from_json(const nlohmann::json& json, ReviewStroke& out)
         {
             requireSpace(json, "widthSpace");
+            // A kind this version does not know is refused like a space it
+            // does not know: the annotation is kept verbatim, not drawn wrong.
+            out.kind = ReviewStrokeKind::Freehand;
+            if (json.contains("kind"))
+            {
+                const std::string kind = json.at("kind").get<std::string>();
+                if (!from_string(kind, out.kind))
+                {
+                    throw std::runtime_error("unknown kind: " + kind);
+                }
+            }
+            out.text.clear();
+            if (json.contains("text")) json.at("text").get_to(out.text);
+            if (json.contains("textSize")) json.at("textSize").get_to(out.textSize);
+            out.textBackground = false;
+            if (json.contains("textBackground")) json.at("textBackground").get_to(out.textBackground);
             if (json.contains("color")) json.at("color").get_to(out.color);
             if (json.contains("width")) json.at("width").get_to(out.width);
+            out.pressures.clear();
+            if (json.contains("pressures"))
+            {
+                json.at("pressures").get_to(out.pressures);
+            }
             out.points.clear();
             if (json.contains("points"))
             {
@@ -429,10 +554,34 @@ namespace djv
             return out;
         }
 
+        const ftk::Color4F& cutMarkerColor()
+        {
+            // Sky blue, from the color blind safe set the style's colors
+            // come from.
+            static const ftk::Color4F out(.337F, .706F, .914F, 1.F);
+            return out;
+        }
+
+        void to_json(nlohmann::json& json, const CutMarkerOptions& value)
+        {
+            json["Name"] = value.name;
+            json["Color"] = value.color;
+        }
+
+        void from_json(const nlohmann::json& json, CutMarkerOptions& value)
+        {
+            value.name = json.value("Name", std::string());
+            if (json.contains("Color"))
+            {
+                json.at("Color").get_to(value.color);
+            }
+        }
+
         bool ReviewMarker::operator == (const ReviewMarker& other) const
         {
             return
                 id == other.id &&
+                sourceId == other.sourceId &&
                 name == other.name &&
                 sameRange(range, other.range) &&
                 color == other.color &&
@@ -450,6 +599,10 @@ namespace djv
         {
             json = nlohmann::json::object();
             json["id"] = in.id;
+            if (!in.sourceId.empty())
+            {
+                json["sourceId"] = in.sourceId;
+            }
             if (!in.name.empty())
             {
                 json["name"] = in.name;
@@ -476,6 +629,7 @@ namespace djv
         void from_json(const nlohmann::json& json, ReviewMarker& out)
         {
             if (json.contains("id")) json.at("id").get_to(out.id);
+            if (json.contains("sourceId")) json.at("sourceId").get_to(out.sourceId);
             if (json.contains("name")) json.at("name").get_to(out.name);
             if (json.contains("range")) out.range = jsonToRange(json.at("range"));
             if (json.contains("color")) json.at("color").get_to(out.color);
@@ -520,9 +674,10 @@ namespace djv
                 write(key, std::move(value));
             };
 
-            json["djvReview"] = in.version;
+            json["djvReview"] = reviewVersionFor(in);
             json["app"] = in.app;
             json["created"] = in.created;
+            json["times"] = to_string(in.times);
             writeList("files", in.files);
             write("compare", in.compare);
             write("view", in.view);
@@ -547,6 +702,14 @@ namespace djv
             if (json.contains("djvReview")) json.at("djvReview").get_to(out.version);
             if (json.contains("app")) json.at("app").get_to(out.app);
             if (json.contains("created")) json.at("created").get_to(out.created);
+            // A document that does not say is from before there was a
+            // choice: the timeline's times.
+            out.times = ReviewTimes::Timeline;
+            if (json.contains("times") && json.at("times").is_string())
+            {
+                from_string(json.at("times").get<std::string>(), out.times);
+            }
+            out.timesMapped = ReviewTimes::Media == out.times && out.version >= 3;
 
             // Every section below is read on its own. The annotations and the
             // markers are the part of a review that exists nowhere else, and one
@@ -657,7 +820,11 @@ namespace djv
                 ReviewMarker m;
                 m.name = marker->name();
                 m.range = range;
+#if TLRENDER_OTIO_MARKER_COLOR
+                m.color = fromOTIOColor(tl::getOTIOMarkerColor(marker.value));
+#else // TLRENDER_OTIO_MARKER_COLOR
                 m.color = fromOTIOColor(marker->color());
+#endif // TLRENDER_OTIO_MARKER_COLOR
                 m.text = marker->comment();
                 // A marker DJV wrote comes back with its identity and
                 // attribution; a foreign marker gets a fresh identity and
@@ -788,6 +955,51 @@ namespace djv
                             marker.text));
                 stack->markers().push_back(otioMarker);
             }
+        }
+
+        std::string exportReviewMarkers(
+            const std::vector<ReviewMarker>& markers,
+            const std::shared_ptr<tl::Player>& player,
+            const std::filesystem::path& path)
+        {
+            if (!player)
+            {
+                return "Nothing is open";
+            }
+            OTIO_NS::ErrorStatus errorStatus;
+            OTIO_NS::SerializableObject::Retainer<OTIO_NS::Timeline> timeline;
+            const ftk::Path& aPath = player->getPath();
+            const std::string ext = ftk::toLower(aPath.getExt());
+            if (".otio" == ext || ".otioz" == ext)
+            {
+                timeline = dynamic_cast<OTIO_NS::Timeline*>(
+                    player->getTimeline()->getOTIOTimeline()->clone(&errorStatus));
+            }
+            else
+            {
+                const OTIO_NS::TimeRange timeRange = player->getTimeRange();
+                auto clip = new OTIO_NS::Clip(
+                    aPath.getFileName(),
+                    new OTIO_NS::ExternalReference(aPath.getFileName(true)),
+                    timeRange);
+                auto track = new OTIO_NS::Track(
+                    "Video",
+                    std::nullopt,
+                    OTIO_NS::Track::Kind::video);
+                track->append_child(clip, &errorStatus);
+                timeline = new OTIO_NS::Timeline;
+                timeline->tracks()->append_child(track, &errorStatus);
+            }
+            if (!timeline || OTIO_NS::is_error(errorStatus))
+            {
+                return errorStatus.details;
+            }
+            reviewMarkersToTimeline(markers, timeline);
+            if (!tl::toOTIOJSONFile(timeline.value, ftk::fromFileSystem(path), &errorStatus))
+            {
+                return errorStatus.details;
+            }
+            return std::string();
         }
 
         Review reviewOpen(const std::string& fileName)
@@ -960,6 +1172,28 @@ namespace djv
                 return (base / ftk::toFileSystem(relative)).lexically_normal();
             }
             return ftk::toFileSystem(absolute);
+        }
+
+        std::optional<int> getReviewJump(
+            const std::vector<int>& frames,
+            int current,
+            bool next)
+        {
+            std::optional<int> out;
+            if (!frames.empty())
+            {
+                if (next)
+                {
+                    const auto i = std::upper_bound(frames.begin(), frames.end(), current);
+                    out = i != frames.end() ? *i : frames.front();
+                }
+                else
+                {
+                    const auto i = std::lower_bound(frames.begin(), frames.end(), current);
+                    out = i != frames.begin() ? *(i - 1) : frames.back();
+                }
+            }
+            return out;
         }
     }
 }

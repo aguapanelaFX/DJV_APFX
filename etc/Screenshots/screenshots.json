@@ -178,7 +178,7 @@
       "id": "ffmpeg",
       "window": {
         "w": 900,
-        "h": 600,
+        "h": 1000,
         "splitter2": 0.5
       },
       "crop": "MainWindow.Tools",
@@ -198,6 +198,10 @@
         {
           "id": "FFmpeg.HardwareDecoding",
           "caption": "Hardware decoding"
+        },
+        {
+          "id": "FFmpeg.AudioMerge",
+          "caption": "Merge mono audio"
         },
         {
           "id": "FFmpeg.Threads",
@@ -782,7 +786,7 @@
       ]
     },
     {
-      "id": "color-ocio",
+      "id": "displays-tool",
       "window": {
         "w": 900,
         "h": 600,
@@ -791,53 +795,33 @@
       "crop": "MainWindow.Tools",
       "setup": [
         {
-          "ocio": {
-            "config": "Built In",
-            "input": "ACES2065-1",
-            "display": "sRGB - Display",
-            "view": "ACES 2.0 - SDR 100 nits (Rec.709)"
-          }
+          "open": "etc/SampleData/BART_2021-02-07.#.jpg"
         },
         {
-          "tool": "Color",
-          "expand": [
-            "OCIO"
-          ]
+          "tool": "Displays"
         }
       ],
       "annotate": [
         {
-          "id": "Color.OCIO.Enabled",
-          "caption": "Enable"
+          "id": "Displays.Secondary",
+          "caption": "Open the secondary window"
         },
         {
-          "id": "Color.OCIO.Config",
-          "caption": "Configuration"
+          "id": "Displays.Monitor",
+          "caption": "Window, or a monitor to fill"
         },
         {
-          "id": "Color.OCIO.Name",
-          "caption": "Configuration name"
+          "id": "Displays.Zoom",
+          "caption": "Fit, or the same as the viewport"
         },
         {
-          "id": "Color.OCIO.Input",
-          "caption": "Input color space"
-        },
-        {
-          "id": "Color.OCIO.Display",
-          "caption": "Display color space"
-        },
-        {
-          "id": "Color.OCIO.View",
-          "caption": "View color space"
-        },
-        {
-          "id": "Color.OCIO.Look",
-          "caption": "Look color space"
+          "id": "Displays.SecondaryColor",
+          "caption": "Its own display and view"
         }
       ]
     },
     {
-      "id": "color-lut",
+      "id": "color-tabs",
       "window": {
         "w": 900,
         "h": 600,
@@ -847,29 +831,138 @@
       "crop": "MainWindow.Tools",
       "setup": [
         {
+          "open": "etc/SampleData/BART_2021-02-07.#.jpg"
+        },
+        {
+          "command": "Color/LUT",
+          "args": {
+            "fileName": "tests/capture/luts/Cool.cc",
+            "order": "Pre-Config"
+          }
+        },
+        {
+          "command": "Color/NewTab"
+        },
+        {
+          "command": "Color/NextLUT"
+        },
+        {
+          "tool": "Color"
+        }
+      ],
+      "annotate": [
+        {
+          "id": "Color.Tabs.Add",
+          "caption": "Add a tab"
+        },
+        {
+          "id": "Color.Tabs",
+          "caption": "The tabs"
+        },
+        {
+          "id": "Color.Tabs.Menu",
+          "caption": "The tabs' menu"
+        }
+      ]
+    },
+    {
+      "id": "color-ocio",
+      "window": {
+        "w": 900,
+        "h": 600,
+        "splitter2": 0.5
+      },
+      "crop": "MainWindow.Tools",
+      "setup": [
+        {
+          "open": "etc/SampleData/BART_2021-02-07.#.jpg"
+        },
+        {
+          "command": "Color/OCIO",
+          "args": {
+            "value": true
+          }
+        },
+        {
           "tool": "Color",
           "expand": [
-            "LUT"
+            "OCIO",
+            "Input"
           ]
         }
       ],
       "annotate": [
         {
-          "id": "Color.LUT.Enabled",
+          "id": "Color.OCIO.Enabled",
           "caption": "Enable"
+        },
+        {
+          "id": "Color.OCIO.Value",
+          "caption": "The configuration"
+        },
+        {
+          "id": "Color.OCIO.Config",
+          "caption": "Which configuration"
+        },
+        {
+          "id": "Color.Input.Value",
+          "caption": "What was resolved"
+        },
+        {
+          "id": "Color.Input.ColorSpace",
+          "caption": "Input color space"
+        }
+      ],
+      "layout": "columns"
+    },
+    {
+      "id": "color-look",
+      "window": {
+        "w": 900,
+        "h": 600,
+        "splitter2": 0.5
+      },
+      "crop": "MainWindow.Tools",
+      "setup": [
+        {
+          "open": "etc/SampleData/BART_2021-02-07.#.jpg"
+        },
+        {
+          "command": "Color/LUT",
+          "args": {
+            "fileName": "tests/capture/luts/Warm.cc",
+            "order": "Pre-Config"
+          }
+        },
+        {
+          "tool": "Color",
+          "expand": [
+            "Look"
+          ]
+        }
+      ],
+      "annotate": [
+        {
+          "id": "Color.Look.Value",
+          "caption": "What the look is"
+        },
+        {
+          "id": "Color.LUT.Enabled",
+          "caption": "Enable the LUT"
         },
         {
           "id": "Color.LUT.File",
-          "caption": "File"
+          "caption": "The LUTs in the folder"
         },
         {
-          "id": "Color.LUT.Order",
-          "caption": "Order"
+          "id": "Color.LUT.Menu",
+          "caption": "The LUT's menu"
         }
-      ]
+      ],
+      "layout": "columns"
     },
     {
-      "id": "color-controls",
+      "id": "color-adjust",
       "window": {
         "w": 900,
         "h": 600,
@@ -878,45 +971,69 @@
       "crop": "MainWindow.Tools",
       "setup": [
         {
+          "open": "etc/SampleData/BART_2021-02-07.#.jpg"
+        },
+        {
           "tool": "Color",
           "expand": [
-            "Color"
+            "Adjust"
+          ]
+        },
+        {
+          "click": "Color.Adjust.Exposure"
+        },
+        {
+          "click": "Color.Adjust.Add"
+        },
+        {
+          "key": "Down"
+        },
+        {
+          "key": "Down"
+        },
+        {
+          "key": "Return"
+        },
+        {
+          "wait": 0.3
+        },
+        {
+          "hover": [
+            10,
+            600
           ]
         }
       ],
       "annotate": [
         {
-          "id": "Color.Controls.Add",
-          "caption": "Add"
+          "id": "Color.Adjust.Enabled",
+          "caption": "Turn off and on"
         },
         {
-          "id": "Color.Controls.Brightness",
-          "caption": "Brightness"
+          "id": "Color.Adjust.Value",
+          "caption": "What is adjusted"
         },
         {
-          "id": "Color.Controls.Contrast",
-          "caption": "Contrast"
+          "id": "Color.Adjust.Reset",
+          "caption": "Reset"
         },
         {
-          "id": "Color.Controls.Saturation",
-          "caption": "Saturation"
-        },
-        {
-          "id": "Color.Controls.Hue",
-          "caption": "Hue"
-        },
-        {
-          "id": "Color.Controls.Exposure",
+          "id": "Color.Adjust.Exposure",
           "caption": "Exposure"
         },
         {
-          "id": "Color.Controls.SoftClip",
-          "caption": "Soft clip"
+          "id": "Color.Adjust.Exposure.Menu",
+          "caption": "Reset or remove"
+        },
+        {
+          "id": "Color.Adjust.Add",
+          "caption": "Add an adjustment"
         }
-      ]
+      ],
+      "layout": "columns"
     },
     {
-      "id": "color-levels",
+      "id": "color-display",
       "window": {
         "w": 900,
         "h": 600,
@@ -925,30 +1042,40 @@
       "crop": "MainWindow.Tools",
       "setup": [
         {
+          "open": "etc/SampleData/BART_2021-02-07.#.jpg"
+        },
+        {
+          "command": "Color/OCIO",
+          "args": {
+            "value": true
+          }
+        },
+        {
           "tool": "Color",
           "expand": [
-            "Levels"
+            "Display"
           ]
         }
       ],
       "annotate": [
         {
-          "id": "Color.Levels.Enabled",
-          "caption": "Enable"
+          "id": "Color.Display.Value",
+          "caption": "The display and view"
         },
         {
-          "id": "Color.Levels.In",
-          "caption": "In low/high"
+          "id": "Color.Display.Display",
+          "caption": "Display"
         },
         {
-          "id": "Color.Levels.Gamma",
-          "caption": "Gamma"
+          "id": "Color.Display.View",
+          "caption": "View"
         },
         {
-          "id": "Color.Levels.Out",
-          "caption": "Out low/high"
+          "id": "Color.Display.Add",
+          "caption": "Add a calibration LUT"
         }
-      ]
+      ],
+      "layout": "columns"
     },
     {
       "id": "audio-tool",
@@ -974,6 +1101,10 @@
         {
           "id": "Audio.Volume",
           "caption": "Volume"
+        },
+        {
+          "id": "Audio.Levels",
+          "caption": "Levels"
         },
         {
           "id": "Audio.Mute",
@@ -1080,6 +1211,10 @@
           "caption": "Picked color"
         },
         {
+          "id": "ColorPicker.Luminance",
+          "caption": "Luminance"
+        },
+        {
           "id": "ColorPicker.Pixel",
           "caption": "Pixel location"
         },
@@ -1134,10 +1269,40 @@
       ]
     },
     {
-      "id": "export-tool",
+      "id": "scopes-tool",
       "window": {
         "w": 900,
         "h": 600,
+        "splitter2": 0.6
+      },
+      "crop": "MainWindow.Tools",
+      "setup": [
+        {
+          "open": "etc/SampleData/BART_2021-02-07.#.jpg"
+        },
+        {
+          "frame": 88
+        },
+        {
+          "tool": "Scopes"
+        }
+      ],
+      "annotate": [
+        {
+          "id": "Scopes.View",
+          "caption": "The scope"
+        },
+        {
+          "id": "Scopes.Scope",
+          "caption": "Which scope"
+        }
+      ]
+    },
+    {
+      "id": "export-tool",
+      "window": {
+        "w": 900,
+        "h": 680,
         "splitter2": 0.5
       },
       "crop": "MainWindow.Tools",
@@ -1172,8 +1337,8 @@
           "caption": "Size the export comes out at"
         },
         {
-          "id": "Export.Tabs",
-          "caption": "Image, sequence, and movie export"
+          "id": "Export.Type",
+          "caption": "Kind of export"
         },
         {
           "id": "Export.ImageFileName",
@@ -1197,7 +1362,7 @@
       "id": "export-tool-seq",
       "window": {
         "w": 900,
-        "h": 600,
+        "h": 680,
         "splitter2": 0.5
       },
       "crop": "MainWindow.Tools",
@@ -1245,7 +1410,7 @@
       "id": "export-tool-movie",
       "window": {
         "w": 900,
-        "h": 600,
+        "h": 720,
         "splitter2": 0.5
       },
       "crop": "MainWindow.Tools",
@@ -1294,6 +1459,80 @@
         {
           "id": "Export.MovieExport",
           "caption": "Export button"
+        },
+        {
+          "id": "Export.MovieMemoryNote",
+          "caption": "Memory use"
+        }
+      ]
+    },
+    {
+      "id": "export-queue",
+      "window": {
+        "w": 900,
+        "h": 820,
+        "splitter2": 0.5
+      },
+      "crop": "MainWindow.Tools",
+      "setup": [
+        {
+          "exportDir": "{output}"
+        },
+        {
+          "export": {
+            "ImageExt": ".png",
+            "SeqExt": ".png"
+          }
+        },
+        {
+          "open": "etc/SampleData/BART_2021-02-07.#.jpg"
+        },
+        {
+          "frame": 88
+        },
+        {
+          "tool": "Export"
+        },
+        {
+          "tab": "Image"
+        },
+        {
+          "click": "Export.ImageExport"
+        },
+        {
+          "tab": "Sequence"
+        },
+        {
+          "click": "Export.SeqExport"
+        },
+        {
+          "wait": 2.0
+        },
+        {
+          "tab": "Image"
+        },
+        {
+          "exportDir": "/tmp"
+        },
+        {
+          "expect": "Export.Queue.Status",
+          "contains": "Done in "
+        }
+      ],
+      "annotate": [
+        {
+          "id": "Export.Queue.Open",
+          "index": 0,
+          "caption": "Open what was written"
+        },
+        {
+          "id": "Export.Queue.Cancel",
+          "index": 1,
+          "caption": "Take it off the list"
+        },
+        {
+          "id": "Export.Queue.Clear",
+          "caption": "Take off every one that has stopped"
         }
       ]
     },
@@ -1388,17 +1627,82 @@
               "text": "Exposure jumps between these frames."
             },
             {
-              "range": [30, 55],
+              "range": [
+                30,
+                55
+              ],
               "name": "Train pass",
-              "color": [0.3, 0.5, 0.9],
+              "color": [
+                0.3,
+                0.5,
+                0.9
+              ],
               "text": "Hold the timing through the platform."
             },
             {
-              "range": [70, 85],
+              "range": [
+                70,
+                85
+              ],
               "name": "Sky",
-              "color": [1.0, 0.6, 0.1]
+              "color": [
+                1.0,
+                0.6,
+                0.1
+              ]
             }
           ]
+        },
+        {
+          "click": "Review.Arrow"
+        },
+        {
+          "drag": [
+            [
+              140,
+              800
+            ],
+            [
+              330,
+              640
+            ]
+          ]
+        },
+        {
+          "click": "Review.Rectangle"
+        },
+        {
+          "drag": [
+            [
+              700,
+              300
+            ],
+            [
+              960,
+              480
+            ]
+          ]
+        },
+        {
+          "click": "Review.Text"
+        },
+        {
+          "drag": [
+            [
+              320,
+              330
+            ],
+            [
+              320,
+              330
+            ]
+          ]
+        },
+        {
+          "text": "Soft here"
+        },
+        {
+          "key": "Return"
         },
         {
           "click": "Review.Pen"
@@ -1436,6 +1740,135 @@
             [
               880,
               560
+            ]
+          ]
+        }
+      ],
+      "annotate": []
+    },
+    {
+      "id": "review-handles",
+      "window": {
+        "w": 1000,
+        "h": 600,
+        "splitter2": 0.55
+      },
+      "crop": "MainWindow.Viewport",
+      "setup": [
+        {
+          "open": "etc/SampleData/BART_2021-02-07.#.jpg"
+        },
+        {
+          "frame": 40
+        },
+        {
+          "tool": "Review"
+        },
+        {
+          "click": "Review.Arrow"
+        },
+        {
+          "drag": [
+            [
+              300,
+              700
+            ],
+            [
+              640,
+              560
+            ]
+          ]
+        },
+        {
+          "click": "Review.Select"
+        },
+        {
+          "drag": [
+            [
+              470,
+              630
+            ],
+            [
+              470,
+              630
+            ]
+          ]
+        }
+      ],
+      "annotate": []
+    },
+    {
+      "id": "review-onion-skin",
+      "window": {
+        "w": 1000,
+        "h": 600,
+        "splitter2": 0.55
+      },
+      "crop": "MainWindow.Viewport",
+      "setup": [
+        {
+          "open": "etc/SampleData/BART_2021-02-07.#.jpg"
+        },
+        {
+          "frame": 40
+        },
+        {
+          "tool": "Review"
+        },
+        {
+          "click": "Review.Arrow"
+        },
+        {
+          "drag": [
+            [
+              300,
+              700
+            ],
+            [
+              640,
+              560
+            ]
+          ]
+        },
+        {
+          "click": "Review.Text"
+        },
+        {
+          "drag": [
+            [
+              60,
+              300
+            ],
+            [
+              60,
+              300
+            ]
+          ]
+        },
+        {
+          "text": "Frame 40"
+        },
+        {
+          "key": "Return"
+        },
+        {
+          "click": "Review.OnionSkin"
+        },
+        {
+          "frame": 41
+        },
+        {
+          "click": "Review.Rectangle"
+        },
+        {
+          "drag": [
+            [
+              700,
+              560
+            ],
+            [
+              980,
+              760
             ]
           ]
         }

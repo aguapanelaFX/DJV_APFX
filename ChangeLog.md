@@ -1,3 +1,226 @@
+## 3.9.0
+
+Changes:
+* Add a Scopes tool: waveform, RGB waveform, RGB parade, vectorscope, and
+  histogram.
+* The Displays tool has the viewport's OpenColorIO display and view, and
+  says the path the picture takes to each display.
+* Vulkan is the default renderer on Linux and Windows; OpenGL is used where
+  it cannot start.
+* Paced playback paces the main and secondary windows each to its own
+  display, for displays with different refresh rates (Metal and Vulkan).
+* Add a decode size setting: pictures can be decoded at a half, a quarter,
+  or an eighth of their size for playing, so more frames fit in the cache
+  (#412).
+* Movies follow the Academy Software Foundation encoding guidelines more
+  closely: 4:2:2 and 4:2:0 color is read and written where the standards
+  put it, and the FFmpeg command presets keep their color description with
+  FFmpeg 7.1 and later. The HEVC and VP9 command presets and the AV1 preset
+  write 10-bit, and HDR movies are written with the BT.2020 matrix.
+* The Information tool shows the file's size, and for an image sequence
+  the size of the current frame's file (#1000).
+* The duration is highlighted in the in/out range's color while it shows
+  the range's duration (#989).
+* The Color tool is arranged by what each setting is for: OCIO, Input, Look,
+  Adjust, and Display. Each section's title says what it does to the picture,
+  and for a timeline the input is the current clip's.
+* The LUT is chosen from the ones in its folder, and the arrow keys go
+  through them. Color > Previous LUT and Next LUT do the same (#694).
+* Color adjustments are added one at a time.
+* The Color tool has tabs, to switch between different settings.
+* With OpenColorIO on, a Pre-Config LUT and the negative are applied to the
+  picture as it came, before its input color space. The negative leaves
+  what is transparent as it is.
+* Every tool fits in a panel 280 points wide.
+* A sequence export can write the markers' frames alone, a still for each
+  marker (#1001).
+* Detect Cuts also marks the first frame, so that every clip starts with a
+  marker.
+* Markers and drawings stay with their frames when an image sequence's
+  missing frames are skipped.
+* A marker belongs to the file it was made on, and is shown with that file
+  alone. Closing a file removes its markers and drawings.
+* The timeline zooms in steps, each twice or half the zoom, and its
+  thumbnails and waveforms fade in as they are read.
+* The color picker and the HUD show colors to three decimal places (#1015).
+* Add audio level meters to the Audio tool (#710).
+* Text fields move and delete by word, with Ctrl and the arrow keys,
+  Backspace, and Delete (Option on macOS). A double click selects a word and
+  a triple click the line (#935).
+* Compare > Tile shows all of the open files when it is turned on (#997).
+* The secondary window fits the picture by default. Zoom, in the Displays
+  tool, chooses between that and the same view as the viewport. The mouse
+  no longer zooms or pans the secondary window (#767).
+* Library updates:
+    - FFmpeg 9.1
+    - OpenColorIO 2.6.0
+    - OpenEXR 3.5.5
+    - OpenImageIO 3.2.3
+    - OpenJPH 0.33.0
+    - yaml-cpp 0.9.0
+    - pystring 1.2.0
+    - SDL 3.4.22
+    - FreeType 2.15.0
+    - zlib 1.4
+    - libjpeg-turbo 3.2.1
+    - LibRaw 0.22.3
+    - aom 3.15.3
+    - SVT-AV1 4.3.1
+    - OpenAPV 1.1.3.0
+    - minizip-ng 4.2.2
+    - lunasvg 3.5.0
+    - Native File Dialog Extended 1.4.1
+
+Fixes:
+* Fix for image sequences of many thousands of files being slow to list in
+  the file browser and to open (#1002).
+* Fix for the clipping warning drawing a line along the picture's edge at
+  some zooms (#1014).
+* Fix for the clipping warning missing black and white pixels beside other
+  values with OpenGL (#1015).
+
+## 3.8.1
+
+Changes:
+* Library updates:
+    - libpng 1.6.59
+    - expat 2.11.0
+* Images larger than the maximum GPU texture size now report an error when
+  opened.
+
+Fixes:
+* Fix for straight alpha read as premultiplied from PNG, TIFF, and other image
+  formats (#993).
+* Fix for no timecode in movies exported with the FFmpeg command line
+  presets: H.264, H.265, VP9, and AV1 (#996).
+* Fix for GIFs played at the wrong frame rate (#992, #998).
+* Fix for CMAKE_INSTALL_LIBDIR being ignored (#1003).
+* Fixes for cross-compiling with Python, feather-tk, and tlRender (#1004).
+* Fix for errors shown for unreadable movies in a folder (#1005).
+* Fix for crushed controls in the file browser when the window was made
+  small (#1006).
+* Fix for the clipping warning not marking pure black and white at its default
+  levels (#1007).
+* Fix for a crash opening OpenEXR files with the data window beside the display
+  window (tlRender #158).
+* Fix for -in, -out, and -seek going to the wrong frames when -speed is given
+  (#1011).
+* Fix for Smart App Control blocking parts of the Windows installer and
+  uninstaller.
+
+## 3.8.0
+
+Changes:
+* Add line, arrow, rectangle, ellipse, and text annotations.
+* Annotations can be selected, moved, resized, recolored, and deleted.
+* Add an onion skin for showing the annotations on the neighboring frames:
+  up to five on either side, or the nearest frames with annotations.
+* Annotations and markers record an author name, set in the settings.
+* A marker's name and frames can be edited in the Review tool.
+* Annotations can be burned into exported images and movies.
+* Freehand annotations follow pen pressure.
+* A pen's eraser can delete annotations.
+* Annotations show on the secondary window as they are drawn.
+* Annotation widths and text sizes scale with the picture, so they look the
+  same at any resolution.
+* Exports are queued and run in the background. The file being exported can
+  be closed to free up memory (#947).
+* A ring beside the status indicator shows the export progress, a finished
+  export can be opened from the queue, and the export times are shown
+  (#964, #968, #976).
+* New GPU renderers for Metal and Vulkan, chosen in Settings > Graphics or
+  with the -renderer command line option. Metal and Vulkan support HDR
+  displays. Metal is the default on macOS; Vulkan is experimental on Linux
+  and Windows. On older Macs with AMD graphics, such as the 2013 Mac Pro,
+  OpenGL may play more smoothly.
+* Add a Displays tool for controlling a secondary window, including full
+  screen and OpenColorIO settings.
+* Faster playback of large 10 and 12-bit movies, such as 8K DNxHR.
+* Add Timeline > Detect Cuts, for marking the cuts with automatic detection.
+* Add a frame store, Compare > Store Frame, for comparing against a stored
+  frame (#627).
+* Add Playback > Play Every Frame, for media that cannot play in real time:
+  playback waits for each frame rather than skipping it, with the audio
+  silent (#123).
+* Add File > Export Still, for exporting the current frame (#696).
+* The documentation now contains an llms.txt for AI assistants.
+* Add a frame guide and safe areas, in the View menu and the View tool
+  (#962).
+* Add a widget to control the compare wipe (#957, #966, #967).
+* Add View > Data Window, an outline of an OpenEXR file's data window.
+* The Information tool shows the OpenEXR header of every part of a file, for
+  the current frame, and more attribute types.
+* The Information tool shows a movie's container, codec, and stream details:
+  profile, FourCC, bit rate and depth, field order, rotation, HDR mastering
+  metadata, and the audio channel layout.
+* The Python modules' type stubs describe each class and method, and the
+  documentation has them as a Python API reference.
+* Read WebP images, still and animated (#867).
+* Read HEIC and HEIF images on macOS.
+* Movies can be exported as WebM, with AV1, or VP9 through the FFmpeg command
+  line (#866).
+* Show Display P3 colors on wide-gamut displays with the GPU renderer.
+* Faster playback of RGB images, such as PNG sequences and 16-bit RGB
+  movies, with NVIDIA graphics.
+* With the display scale on Auto, each window adjusts to the display it is on
+  (#732).
+* The thumbnails in the timeline and the Files tool are shown through the
+  color settings, each in its own file's color space.
+* The file browser says how many frames a sequence is missing, and the
+  Information tool which ones.
+* Add a mouse tool option for choosing what the left mouse button does: pan,
+  compare wipe, color picker, or frame shuttle.
+* The status indicator shows a letter for each group of options (view,
+  color, compare, frame store, audio), showing which are in use.
+* Add a Start at Zero option to the time units, for starting times at zero
+  instead of the media's start frame or timecode (#958).
+* Exported JPEG, PNG, and TIFF images include ICC profiles.
+* The Export tool offers the FFmpeg command line presets only when the
+  installed ffmpeg has their encoder (#949).
+* System Information shows the FFmpeg command line's version for writing as
+  well as reading (#949).
+* The log ends with a line saying how the program ended: a clean exit, an
+  error, or a crash with a backtrace.
+* The Color Picker shows the luminance in nits.
+* Add a Dither view option.
+* Double clicking the view frames the image.
+* Audio > Volume Up and Volume Down step by 5% (#649).
+* The minimum macOS version is 12 (Monterey), on Apple silicon and Intel.
+* Library updates:
+    - FFmpeg 9.0.2
+
+Fixes:
+* Fix for uneven playback: the picture is now paced to the display, each
+  frame chosen for the refresh it is shown at; Settings > Graphics > Paced
+  playback, on by default on macOS and Windows (#178).
+* Fix for jumping one second at 23.976, 29.97, and 59.94 fps landing a frame
+  short (#720).
+* Fix for jumps past the in or out point wrapping around (#659).
+* Fix for an image sequence in a timeline with a different frame rate
+  playing at the timeline's rate (tlRender #128).
+* Fix for OTIO media referenced by file URLs with a Windows drive letter, as
+  Hiero writes them (tlRender #143).
+* Fix for the current frame being cut off when it has more than six digits
+  (#959).
+* Fix for the status indicator's tooltip showing "Compare: Compare" (#969).
+* Fix for Close All resetting the compare settings (#970).
+* Fix for playlists being listed in the recent files, which opened them as
+  one timeline; they are in File > Recent Playlists (#979).
+* Fix for Ctrl+Tab not being accepted as a keyboard shortcut (#980).
+* Fix for a playlist dropped on the window, or opened with File > Open,
+  playing as one timeline; it opens into the file list (#986).
+* Fix for playback popping with the GPU renderer on slower graphics cards:
+  each frame's picture came a moment after its time.
+* Fix for the HUD jumping sideways when a missing frame is shown.
+* Fix for file dialogs on Windows hiding under a full screen window, which
+  looked like a hang.
+
+## 3.7.7
+
+Fixes:
+* Fix for DJV not starting on Windows 11 with Smart App Control on ("Bad
+  Image"): the libraries in the Windows packages are signed now.
+
 ## 3.7.6
 
 Changes:
@@ -139,6 +362,7 @@ Fixes:
   their own size.
 * Audio no longer crackles when playing faster or slower.
 * A playlist restores a tiled comparison with all of its files.
+* The Settings tool's Reset button also resets the renderer.
 
 ## 3.6.0
 

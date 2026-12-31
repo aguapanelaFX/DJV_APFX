@@ -4,6 +4,7 @@
 #include <djv/App/AppPrivate.h>
 #include <tlRender/UI/TimelineWidget.h>
 #include <djv/App/MainWindow.h>
+#include <djv/UI/DetectCutsDialog.h>
 #include <djv/UI/Viewport.h>
 #include <djv/Models/AnnotationsModel.h>
 #include <djv/Models/AppInfoModel.h>
@@ -12,6 +13,7 @@
 #include <djv/Models/Playlist.h>
 #include <opentimelineio/externalReference.h>
 #include <djv/Models/MarkersModel.h>
+#include <djv/Models/SettingsKeys.h>
 #include <djv/Models/ToolsModel.h>
 #include <djv/Models/Version.h>
 #include <djv/Models/ViewportModel.h>
@@ -30,6 +32,10 @@
 
 #include <ftk/GL/Window.h>
 #include <ftk/UI/DialogSystem.h>
+
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif // __APPLE__
 #include <ftk/UI/Settings.h>
 #include <ftk/Core/CmdLine.h>
 #include <ftk/Core/Format.h>
@@ -47,6 +53,7 @@
 
 #if defined(__GLIBC__)
 #include <malloc.h>
+#include <algorithm>
 #endif // __GLIBC__
 
 namespace djv
@@ -56,6 +63,62 @@ namespace djv
         std::shared_ptr<ftk::IObservableList<int> > App::observeReviewMarkers() const
         {
             return _p->reviewMarkers;
+        }
+
+        void App::detectCuts(const nlohmann::json& args)
+        {
+            FTK_P();
+            if (!p.detectCuts)
+            {
+                p.detectCuts = DetectCuts::create(
+                    _context,
+                    std::dynamic_pointer_cast<App>(shared_from_this()));
+            }
+            if (p.detectCuts->isRunning() || p.detectCutsDialog)
+            {
+                return;
+            }
+
+            // The options last chosen, remembered for the next file.
+            models::CutMarkerOptions options;
+            getSettings()->getT(models::settingsKeys::detectCuts, options);
+
+            if (args.is_object() || !p.mainWindow)
+            {
+                // From a script or the command line: no questions.
+                if (args.is_object())
+                {
+                    if (args.contains("Name"))
+                    {
+                        options.name = args.at("Name").get<std::string>();
+                    }
+                    if (args.contains("Color"))
+                    {
+                        args.at("Color").get_to(options.color);
+                    }
+                }
+                p.detectCuts->start(options);
+                return;
+            }
+
+            p.detectCutsDialog = ui::DetectCutsDialog::create(_context, options);
+            p.detectCutsDialog->setCallback(
+                [this](const models::CutMarkerOptions& value)
+                {
+                    FTK_P();
+                    // A copy: the value is the dialog's, and closing the
+                    // dialog destroys it.
+                    const models::CutMarkerOptions options = value;
+                    getSettings()->setT(models::settingsKeys::detectCuts, options);
+                    p.detectCutsDialog->close();
+                    p.detectCuts->start(options);
+                });
+            p.detectCutsDialog->setCloseCallback(
+                [this]
+                {
+                    _p->detectCutsDialog.reset();
+                });
+            p.detectCutsDialog->open(p.mainWindow);
         }
 
         void App::seekReviewMarker(bool next)
@@ -69,22 +132,16 @@ namespace djv
                 return;
             }
             const OTIO_NS::RationalTime currentTime = player->getCurrentTime();
-            const int current = static_cast<int>(currentTime.value());
-            int target = 0;
-            if (next)
+            const auto target = models::getReviewJump(
+                markers,
+                static_cast<int>(currentTime.value()),
+                next);
+            if (!target.has_value())
             {
-                // The first marker strictly after the playhead, or wrap around
-                // to the first one so the button never becomes a dead end.
-                const auto i = std::upper_bound(markers.begin(), markers.end(), current);
-                target = i != markers.end() ? *i : markers.front();
-            }
-            else
-            {
-                const auto i = std::lower_bound(markers.begin(), markers.end(), current);
-                target = i != markers.begin() ? *(i - 1) : markers.back();
+                return;
             }
             player->stop();
-            const OTIO_NS::RationalTime targetTime(target, currentTime.rate());
+            const OTIO_NS::RationalTime targetTime(*target, currentTime.rate());
             // Going to feedback wins over a narrower in/out range: with the
             // target outside it, the seek would move the clock into a span
             // the player cannot show.
@@ -273,8 +330,15 @@ namespace djv
                 p.toolsModel->setToolOpen(tool, true);
             }
 
-            p.markersModel->setMarkers(review.markers);
-            p.annotationsModel->setAnnotations(review.annotations);
+            // At their frames' own times. A document from before DJV 3.9 has
+            // the timeline's, which are the same for most files; where they
+            // are not, they are put right once the file is playing (see
+            // _timeMapUpdate()).
+            p.markersModel->setStoredMarkers(review.markers);
+            p.annotationsModel->setStoredAnnotations(review.annotations);
+            p.reviewTimelineTimes = models::ReviewTimes::Timeline == review.times;
+            // The file may be playing already.
+            _timeMapUpdate(p.player->get());
 
             // View state is applied once the viewport exists and the new player's
             // initial auto-frame has settled.
@@ -311,13 +375,26 @@ namespace djv
                     auto dialogSystem = _context->getSystem<ftk::DialogSystem>();
                     // Pre-wrap with newlines: ftk::Label renders "\n" but cannot
                     // auto-wrap, so a long single line would scroll horizontally.
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+                    // Not found usually means not granted here: the
+                    // folder picker is what grants the files beside it.
+                    const std::string question =
+                        "{0} file(s) from this review could not be read\n"
+                        "and need additional permission to open.\n"
+                        "\n"
+                        "Pick the folder containing the media?";
+                    const std::string pick = "Pick...";
+#else // TARGET_OS_IPHONE
+                    const std::string question =
+                        "{0} file(s) from this review\n"
+                        "could not be found.\n"
+                        "\n"
+                        "Locate the folder that contains them?";
+                    const std::string pick = "Locate...";
+#endif // TARGET_OS_IPHONE
                     dialogSystem->confirm(
                         "Relocate Files",
-                        ftk::Format("{0} file(s) from this review\n"
-                            "could not be found.\n"
-                            "\n"
-                            "Locate the folder that contains them?").
-                            arg(missing.size()),
+                        ftk::Format(question).arg(missing.size()),
                         p.mainWindow,
                         [this, review, base, reviewPath](bool value)
                         {
@@ -341,7 +418,7 @@ namespace djv
                                     options);
                             }
                         },
-                        "Locate...",
+                        pick,
                         "Ignore");
                 }
             }
@@ -370,6 +447,37 @@ namespace djv
                 options.fileName = p.reviewPath.empty() ?
                     std::string("review") + models::reviewExtension() :
                     ftk::fromFileSystem(p.reviewPath.filename());
+                // Where saving is in two steps (the iPad: see
+                // ftk::FileBrowserOpenOptions::saved), the review's path is
+                // where the system's picker put it, or what it was before
+                // when the picker was cancelled and the file written is
+                // gone.
+                const std::filesystem::path previous = p.reviewPath;
+                options.saved =
+                    [this, previous](const ftk::Path& value)
+                    {
+                        FTK_P();
+                        // The file written, which the save recorded as a
+                        // recent review, is gone: moved by the picker, or
+                        // removed when it was cancelled. Out of the list
+                        // either way, and the destination in.
+                        const ftk::Path written(ftk::fromFileSystem(p.reviewPath));
+                        std::vector<ftk::Path> recent = p.recentReviewsModel->getRecent();
+                        recent.erase(
+                            std::remove(recent.begin(), recent.end(), written),
+                            recent.end());
+                        p.recentReviewsModel->setRecent(recent);
+                        if (!value.isEmpty())
+                        {
+                            p.reviewPath = ftk::toFileSystem(value.get());
+                            p.recentReviewsModel->addRecent(value);
+                        }
+                        else
+                        {
+                            p.reviewPath = previous;
+                        }
+                        _updateWindowTitle();
+                    };
             }
             options.extensions = { models::reviewExtension() };
             options.extensionsLabel = "Review Session";
@@ -389,7 +497,12 @@ namespace djv
                 "Open Review",
                 [this](const std::filesystem::path& path)
                 {
-                    openReview(path);
+                    _withMediaFolder(
+                        { ftk::Path(ftk::fromFileSystem(path)) },
+                        [this, path]
+                        {
+                            openReview(path);
+                        });
                 });
         }
 
@@ -489,8 +602,12 @@ namespace djv
 
             review.ui.openTools = p.toolsModel->getOpenTools();
 
-            review.markers = p.markersModel->getMarkers();
-            review.annotations = p.annotationsModel->getAnnotations();
+            // At their frames' own times, which is what stays true of them
+            // however the file is played.
+            review.markers = p.markersModel->getStoredMarkers();
+            review.annotations = p.annotationsModel->getStoredAnnotations();
+            review.times = models::ReviewTimes::Media;
+            review.timesMapped = !p.markersModel->getTimeMap().isIdentity();
 
             return review;
         }
@@ -559,9 +676,20 @@ namespace djv
             open(ftk::Path(ftk::fromFileSystem(path)));
             if (!p.timelines.empty() && p.timelines.front())
             {
-                p.markersModel->setMarkers(
-                    models::reviewMarkersFromTimeline(
-                        p.timelines.front()->getOTIOTimeline()));
+                // The timeline's own markers: they belong to it.
+                auto markers = models::reviewMarkersFromTimeline(
+                    p.timelines.front()->getOTIOTimeline());
+                if (const auto a = p.filesModel->getA())
+                {
+                    for (auto& marker : markers)
+                    {
+                        if (marker.range.has_value())
+                        {
+                            marker.sourceId = a->id;
+                        }
+                    }
+                }
+                p.markersModel->setMarkers(markers);
             }
             // The feedback still lives in the source file, so quitting
             // straight away has nothing to lose; the first change made
@@ -626,54 +754,15 @@ namespace djv
             {
                 return;
             }
-            // The shape follows what "A" is. A timeline exports as a copy
-            // of itself with the markers written in, the editorial round
-            // trip; plain media exports as a minimal timeline with one clip
-            // referencing it, so the document always says what the feedback
-            // is about. The live timeline is never touched: the export
-            // builds its own document and discards it.
-            OTIO_NS::ErrorStatus errorStatus;
-            OTIO_NS::SerializableObject::Retainer<OTIO_NS::Timeline> timeline;
-            const ftk::Path& aPath = player->getPath();
-            const std::string ext = ftk::toLower(aPath.getExt());
-            if (".otio" == ext || ".otioz" == ext)
-            {
-                timeline = dynamic_cast<OTIO_NS::Timeline*>(
-                    player->getTimeline()->getOTIOTimeline()->clone(&errorStatus));
-            }
-            else
-            {
-                const OTIO_NS::TimeRange timeRange = player->getTimeRange();
-                auto clip = new OTIO_NS::Clip(
-                    aPath.getFileName(),
-                    new OTIO_NS::ExternalReference(aPath.getFileName(true)),
-                    timeRange);
-                auto track = new OTIO_NS::Track(
-                    "Video",
-                    std::nullopt,
-                    OTIO_NS::Track::Kind::video);
-                track->append_child(clip, &errorStatus);
-                timeline = new OTIO_NS::Timeline;
-                timeline->tracks()->append_child(track, &errorStatus);
-            }
-            if (!timeline || OTIO_NS::is_error(errorStatus))
-            {
-                _context->log(
-                    "djv::app::App",
-                    ftk::Format("Cannot export markers: {0}").
-                        arg(errorStatus.details),
-                    ftk::LogType::Error);
-                return;
-            }
-            models::reviewMarkersToTimeline(
-                p.markersModel->getMarkers(), timeline);
-            if (!timeline->to_json_file(ftk::fromFileSystem(path), &errorStatus))
+            const std::string error = models::exportReviewMarkers(
+                p.markersModel->getMarkers(), player, path);
+            if (!error.empty())
             {
                 _context->log(
                     "djv::app::App",
                     ftk::Format("Cannot export markers \"{0}\": {1}").
                         arg(ftk::fromFileSystem(path)).
-                        arg(errorStatus.details),
+                        arg(error),
                     ftk::LogType::Error);
             }
         }
@@ -690,9 +779,11 @@ namespace djv
         void App::_closeReview()
         {
             FTK_P();
-            // Reset to the empty startup state.
+            // Reset to the empty startup state. Comparing stops, and the
+            // compare settings stay as they were, as when the files are
+            // closed one by one (DJV #970).
             p.filesModel->closeAll();
-            tl::CompareOptions compareOptions;
+            tl::CompareOptions compareOptions = p.filesModel->getCompareOptions();
             compareOptions.compare = tl::Compare::None;
             p.filesModel->setCompareOptions(compareOptions);
             p.markersModel->clear();
@@ -718,9 +809,50 @@ namespace djv
             return _p->recentReviewsModel;
         }
 
+        void App::_timeMapUpdate(const std::shared_ptr<tl::Player>& player)
+        {
+            FTK_P();
+            // The markers and the drawings are about frames of the file, and
+            // are kept at those frames' own times. What is playing says
+            // where its frames are: a sequence read with its missing frames
+            // left out plays the frames it has end to end, and a marker on
+            // its 25th belongs there, not at frame 25 (see
+            // tl::MediaTimeMap). And which file's markers to show: a marker
+            // belongs to the file it was made on.
+            tl::MediaTimeMap map;
+            if (player && player->getTimeline())
+            {
+                map = player->getTimeline()->getMediaTimeMap();
+            }
+            const auto a = p.filesModel->getA();
+            p.timeMapUpdating = true;
+            p.markersModel->setSource(player && a ? a->id : std::string(), map);
+            p.annotationsModel->setTimeMap(map);
+            if (p.reviewTimelineTimes && player && a && a->path == player->getPath())
+            {
+                // A review from before DJV 3.9: its times are the timeline's.
+                // For a timeline file those are what this timeline plays at,
+                // so they are taken as the player's and kept as the frames'.
+                // An image sequence's are its frame numbers already, unless
+                // the review was saved with missing frames left out, which
+                // the document does not say: taken as frame numbers.
+                p.reviewTimelineTimes = false;
+                if (!map.isIdentity() && !player->getPath().isSeq())
+                {
+                    const auto markers = p.markersModel->getStoredMarkers();
+                    p.markersModel->setMarkers(markers);
+                    const auto annotations = p.annotationsModel->getStoredAnnotations();
+                    p.annotationsModel->setAnnotations(annotations);
+                }
+            }
+            p.timeMapUpdating = false;
+        }
+
         void App::_markModified()
         {
             FTK_P();
+            if (p.timeMapUpdating)
+                return;
             if (!p.reviewModified)
             {
                 p.reviewModified = true;
@@ -747,12 +879,24 @@ namespace djv
                         static_cast<int>(marker.range->start_time().value()));
                 }
             }
-            // Every annotation is stamped with the player's time, which is the
-            // timeline's own clock, so a drawing made on a "B" source still
-            // marks the right place. Filtering on the source would drop those.
+            // The drawings of the files showing, "A" and the "B" files it is
+            // compared with: a drawing belongs to the file it was made on.
+            // Every annotation is stamped with the player's time, which is
+            // the timeline's own clock, so one made on a "B" file marks the
+            // right place.
+            const auto showing = [&p](const std::string& sourceId)
+                {
+                    return sourceId.empty() || std::any_of(
+                        p.activeFiles.begin(),
+                        p.activeFiles.end(),
+                        [&sourceId](const std::shared_ptr<models::FilesModelItem>& item)
+                        {
+                            return item && item->id == sourceId;
+                        });
+                };
             for (const auto& annotation : p.annotationsModel->getAnnotations())
             {
-                if (annotation.time.has_value())
+                if (annotation.time.has_value() && showing(annotation.sourceId))
                 {
                     const int frame =
                         static_cast<int>(annotation.time->value());

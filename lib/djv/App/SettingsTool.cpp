@@ -3,6 +3,8 @@
 
 #include <djv/App/SettingsTool.h>
 
+#include <djv/UI/Tooltips.h>
+
 #include <djv/App/App.h>
 #include <djv/UI/SettingsWidgets.h>
 
@@ -88,6 +90,12 @@ namespace djv
             ui::PlaybackSettingsWidget::create(context, settingsModel, vLayout2);
             p.bellows["Playback"]->setWidget(vLayout2);
 
+            p.bellows["Review"] = ftk::Bellows::create(context, "Review", vLayout);
+            vLayout2 = ftk::VerticalLayout::create(context, vLayout);
+            vLayout2->setMarginRole(ftk::SizeRole::Margin);
+            ui::ReviewSettingsWidget::create(context, settingsModel, vLayout2);
+            p.bellows["Review"]->setWidget(vLayout2);
+
             p.bellows["Audio"] = ftk::Bellows::create(context, "Audio", vLayout);
             vLayout2 = ftk::VerticalLayout::create(context, vLayout);
             vLayout2->setMarginRole(ftk::SizeRole::Margin);
@@ -110,6 +118,22 @@ namespace djv
             ui::StyleSettingsWidget::create(context, settingsModel, vLayout2);
             p.bellows["Style"]->setWidget(vLayout2);
             ftk::setScreenshotTag(p.bellows["Style"], "Settings.Style");
+
+            p.bellows["Graphics"] = ftk::Bellows::create(context, "Graphics", vLayout);
+            vLayout2 = ftk::VerticalLayout::create(context, vLayout);
+            vLayout2->setMarginRole(ftk::SizeRole::Margin);
+#if defined(FTK_GPU)
+            // Only where there is a choice of renderer to make.
+            auto label = ftk::Label::create(
+                context,
+                "The renderer changes when the application is restarted.",
+                vLayout2);
+            label->setWrap(36);
+            label->setWrapToFit(true);
+#endif // FTK_GPU
+            ui::GraphicsSettingsWidget::create(context, app, vLayout2);
+            p.bellows["Graphics"]->setWidget(vLayout2);
+            ftk::setScreenshotTag(p.bellows["Graphics"], "Settings.Graphics");
 
             p.bellows["Time"] = ftk::Bellows::create(context, "Time", vLayout);
             vLayout2 = ftk::VerticalLayout::create(context, vLayout);
@@ -148,10 +172,11 @@ namespace djv
 
 
             p.saveButton = ftk::PushButton::create(context, "Save");
-            p.saveButton->setTooltip("Save the settings. Settings are also saved on exit.");
+            p.saveButton->setTooltip(ui::tooltip("Settings/Save"));
 
             p.resetButton = ftk::PushButton::create(context, "Reset");
-            p.resetButton->setTooltip("Restore settings to default values.");
+            p.resetButton->setTooltip(ui::tooltip("Settings/Reset"));
+            ftk::setScreenshotTag(p.resetButton, "Settings.Reset");
 
             p.layout = ftk::VerticalLayout::create(context);
             p.layout->setSpacingRole(ftk::SizeRole::None);
@@ -200,6 +225,15 @@ namespace djv
                                         if (auto app = appWeak.lock())
                                         {
                                             app->getSettingsModel()->reset();
+                                            // The renderer and pacing are
+                                            // the application's settings
+                                            // rather than the model's, so
+                                            // the model's reset cannot
+                                            // cover them.
+                                            app->setRenderer(
+                                                ftk::getDefaultRenderer());
+                                            app->setDisplayPaced(
+                                                ftk::getDefaultDisplayPaced());
                                         }
                                     }
                                 });

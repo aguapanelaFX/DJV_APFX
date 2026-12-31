@@ -4,6 +4,7 @@
 #include <djv/UI/ViewportBinding.h>
 
 #include <djv/Models/ColorModel.h>
+#include <djv/Models/DisplaysModel.h>
 #include <djv/Models/FilesModel.h>
 #include <djv/Models/ViewportModel.h>
 
@@ -16,6 +17,10 @@ namespace djv
         struct ViewportBinding::Private
         {
             std::weak_ptr<tl::ui::Viewport> viewport;
+            std::weak_ptr<models::ColorModel> colorModel;
+            models::DisplayColor displayColor;
+            std::optional<tl::HDR_EOTF> hdrTransfer;
+            tl::HDR_EOTF modelHDRTransfer = tl::HDR_EOTF::SDR;
             size_t videoFramesSize = 0;
             std::vector<std::string> ocioInputs;
             ftk::ImageOptions imageOptions;
@@ -30,6 +35,8 @@ namespace djv
             std::shared_ptr<ftk::Observer<tl::DisplayOptions> > displayOptionsObserver;
             std::shared_ptr<ftk::Observer<tl::BackgroundOptions> > bgOptionsObserver;
             std::shared_ptr<ftk::Observer<ftk::ImageType> > colorBufferObserver;
+            std::shared_ptr<ftk::Observer<tl::HDR_EOTF> > hdrTransferObserver;
+            std::shared_ptr<ftk::Observer<float> > hdrWhiteObserver;
         };
 
         void ViewportBinding::_init(
@@ -40,6 +47,7 @@ namespace djv
         {
             FTK_P();
             p.viewport = viewport;
+            p.colorModel = colorModel;
 
             p.compareOptionsObserver = ftk::Observer<tl::CompareOptions>::create(
                 filesModel->observeCompareOptions(),
@@ -62,7 +70,8 @@ namespace djv
                 {
                     if (auto viewport = _p->viewport.lock())
                     {
-                        viewport->setOCIOOptions(value);
+                        viewport->setOCIOOptions(
+                            models::applyDisplayColor(value, _p->displayColor));
                     }
                     _changed();
                 });
@@ -133,6 +142,29 @@ namespace djv
                     }
                     _changed();
                 });
+
+            p.hdrTransferObserver = ftk::Observer<tl::HDR_EOTF>::create(
+                viewportModel->observeHDRTransfer(),
+                [this](tl::HDR_EOTF value)
+                {
+                    _p->modelHDRTransfer = value;
+                    if (auto viewport = _p->viewport.lock())
+                    {
+                        viewport->setHDRTransfer(_p->hdrTransfer.value_or(value));
+                    }
+                    _changed();
+                });
+
+            p.hdrWhiteObserver = ftk::Observer<float>::create(
+                viewportModel->observeHDRWhite(),
+                [this](float value)
+                {
+                    if (auto viewport = _p->viewport.lock())
+                    {
+                        viewport->setHDRWhite(value);
+                    }
+                    _changed();
+                });
         }
 
         ViewportBinding::ViewportBinding() :
@@ -151,6 +183,36 @@ namespace djv
             auto out = std::shared_ptr<ViewportBinding>(new ViewportBinding);
             out->_init(filesModel, colorModel, viewportModel, viewport);
             return out;
+        }
+
+        void ViewportBinding::setDisplayColor(const models::DisplayColor& value)
+        {
+            FTK_P();
+            if (value == p.displayColor)
+                return;
+            p.displayColor = value;
+            auto viewport = p.viewport.lock();
+            auto colorModel = p.colorModel.lock();
+            if (viewport && colorModel)
+            {
+                viewport->setOCIOOptions(models::applyDisplayColor(
+                    colorModel->getOCIOOptions(),
+                    p.displayColor));
+            }
+            _changed();
+        }
+
+        void ViewportBinding::setHDRTransfer(const std::optional<tl::HDR_EOTF>& value)
+        {
+            FTK_P();
+            if (value == p.hdrTransfer)
+                return;
+            p.hdrTransfer = value;
+            if (auto viewport = p.viewport.lock())
+            {
+                viewport->setHDRTransfer(p.hdrTransfer.value_or(p.modelHDRTransfer));
+            }
+            _changed();
         }
 
         void ViewportBinding::setVideoFramesSize(size_t value)

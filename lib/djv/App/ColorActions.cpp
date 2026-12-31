@@ -3,8 +3,12 @@
 
 #include <djv/App/ColorActions.h>
 
+#include <djv/UI/ColorTabsWidget.h>
+#include <djv/UI/Tooltips.h>
+
 #include <djv/App/App.h>
 #include <djv/Models/ColorModel.h>
+#include <djv/Models/ColorTabsModel.h>
 #include <djv/Models/ViewportModel.h>
 
 #include <djv/App/MainWindow.h>
@@ -80,6 +84,7 @@ namespace djv
             bool switching = false;
 
 
+            std::shared_ptr<ftk::ListObserver<models::ColorTab> > tabsObserver;
             std::shared_ptr<ftk::Observer<tl::OCIOOptions> > ocioObserver;
             std::shared_ptr<ftk::Observer<tl::LUTOptions> > lutObserver;
             std::shared_ptr<ftk::Observer<tl::DisplayOptions> > displayObserver;
@@ -101,9 +106,10 @@ namespace djv
             // Giving any of them turns OCIO on unless "value" says not.
             _addCheckCommand(
                 "OCIO",
-                "Toggle whether OCIO is enabled. Also takes \"config\" "
-                "(\"Built In\", \"Environment Variable\", or \"File\"), "
-                "\"fileName\", \"input\", \"display\", \"view\", and \"look\".",
+                ui::tooltip("Color/OCIO"),
+                "Also takes \"config\" (\"Built In\", \"Environment Variable\", "
+                "or \"File\"), \"fileName\", \"input\", \"display\", \"view\", "
+                "and \"look\".",
                 [appWeak](const nlohmann::json& args)
                 {
                     if (auto app = appWeak.lock())
@@ -147,8 +153,9 @@ namespace djv
 
             _addCheckCommand(
                 "LUT",
-                "Toggle whether the LUT is enabled. Also takes \"fileName\" "
-                "and \"order\" (\"Post-Config\" or \"Pre-Config\").",
+                ui::tooltip("Color/LUT"),
+                "Also takes \"fileName\" and \"order\" (\"Post-Config\" or "
+                "\"Pre-Config\").",
                 [appWeak](const nlohmann::json& args)
                 {
                     if (auto app = appWeak.lock())
@@ -173,10 +180,24 @@ namespace djv
                     }
                 });
 
+            for (const int step : { -1, 1 })
+            {
+                const std::string name = step < 0 ? "PrevLUT" : "NextLUT";
+                _addCommand(
+                    name,
+                    step < 0 ? ui::tooltip("Color/PrevLUT") : ui::tooltip("Color/NextLUT"),
+                    [appWeak, step](const nlohmann::json&)
+                    {
+                        if (auto app = appWeak.lock())
+                        {
+                            app->getColorModel()->stepLUT(step);
+                        }
+                    });
+            }
+
             _addCheckCommand(
                 "Enabled",
-                "Turn all of the color settings off, to see the image unaltered, "
-                "and back on again as they were.",
+                ui::tooltip("Color/Enabled"),
                 [this, appWeak](const nlohmann::json& args)
                 {
                     FTK_P();
@@ -207,9 +228,9 @@ namespace djv
 
             _addCommand(
                 "Reset",
-                "Reset the color settings to their defaults. Takes \"ocio\", \"lut\", "
-                "\"color\", and \"levels\" to leave a section as it is with false; "
-                "e.g., { \"lut\": false }.",
+                ui::tooltip("Color/Reset"),
+                "Takes \"ocio\", \"lut\", \"color\", and \"levels\" to leave a "
+                "section as it is with false; e.g., { \"lut\": false }.",
                 [this, appWeak](const nlohmann::json& args)
                 {
                     FTK_P();
@@ -231,30 +252,84 @@ namespace djv
                         }
                         // The view options beside them, the channels and
                         // the mirroring, belong to the view tool.
-                        auto display = app->getViewportModel()->getDisplayOptions();
-                        const tl::DisplayOptions defaults;
-                        if (color)
-                        {
-                            display.color = defaults.color;
-                            display.exposure = defaults.exposure;
-                            display.softClip = defaults.softClip;
-                        }
-                        if (levels)
-                        {
-                            display.levels = defaults.levels;
-                        }
-                        app->getViewportModel()->setDisplayOptions(display);
+                        app->getViewportModel()->resetColorAdjustments(color, levels);
                         _enabledUpdate(app);
                     }
                 });
 
+            const auto tabsCommand =
+                [this, appWeak](
+                    const std::string& name,
+                    const std::string& tooltip,
+                    const std::function<void(const std::shared_ptr<models::ColorTabsModel>&)>& callback)
+                {
+                    _addCommand(
+                        name,
+                        tooltip,
+                        [appWeak, callback](const nlohmann::json&)
+                        {
+                            if (auto app = appWeak.lock())
+                            {
+                                callback(app->getColorTabsModel());
+                            }
+                        });
+                };
+            tabsCommand(
+                "NewTab",
+                ui::tooltip("Color/NewTab"),
+                [](const std::shared_ptr<models::ColorTabsModel>& model) { model->add(); });
+            tabsCommand(
+                "CloseTab",
+                ui::tooltip("Color/CloseTab"),
+                [](const std::shared_ptr<models::ColorTabsModel>& model) { model->close(model->getCurrent()); });
+            tabsCommand(
+                "PrevTab",
+                ui::tooltip("Color/PrevTab"),
+                [](const std::shared_ptr<models::ColorTabsModel>& model) { model->prev(); });
+            tabsCommand(
+                "NextTab",
+                ui::tooltip("Color/NextTab"),
+                [](const std::shared_ptr<models::ColorTabsModel>& model) { model->next(); });
+
             // Create the actions.
+            _actions["NewTab"] = ftk::Action::create(
+                "New Color Tab",
+                _command("NewTab"));
+            // Asked from the menu when the tab's settings would be lost,
+            // as resetting is; not from the command, which a script runs
+            // with nobody there to answer.
+            _actions["CloseTab"] = ftk::Action::create(
+                "Close Color Tab",
+                [appWeak]
+                {
+                    if (auto app = appWeak.lock())
+                    {
+                        auto model = app->getColorTabsModel();
+                        ui::closeColorTab(
+                            app->getContext(),
+                            app->getMainWindow(),
+                            model,
+                            model->getCurrent());
+                    }
+                });
+            _actions["PrevTab"] = ftk::Action::create(
+                "Previous Color Tab",
+                _command("PrevTab"));
+            _actions["NextTab"] = ftk::Action::create(
+                "Next Color Tab",
+                _command("NextTab"));
             _actions["OCIO"] = ftk::Action::create(
                 "Enable OCIO",
                 _checkCommand("OCIO"));
             _actions["LUT"] = ftk::Action::create(
                 "Enable LUT",
                 _checkCommand("LUT"));
+            _actions["PrevLUT"] = ftk::Action::create(
+                "Previous LUT",
+                _command("PrevLUT"));
+            _actions["NextLUT"] = ftk::Action::create(
+                "Next LUT",
+                _command("NextLUT"));
             _actions["Enabled"] = ftk::Action::create(
                 "Enable Color",
                 _checkCommand("Enabled"));
@@ -275,12 +350,28 @@ namespace djv
                 });
 
             // Register the shortcuts.
-            _addShortcut("OCIO", ftk::KeyShortcut(ftk::Key::N, static_cast<int>(ftk::KeyModifier::Control)));
-            _addShortcut("LUT", ftk::KeyShortcut(ftk::Key::K, static_cast<int>(ftk::KeyModifier::Control)));
+            _addShortcut("OCIO");
+            _addShortcut("LUT");
+            _addShortcut("PrevLUT", "Previous LUT");
+            _addShortcut("NextLUT", "Next LUT");
+            _addShortcut("NewTab", "New Color Tab");
+            _addShortcut("CloseTab", "Close Color Tab");
+            _addShortcut("PrevTab", "Previous Color Tab");
+            _addShortcut("NextTab", "Next Color Tab");
             _addShortcut("Enabled");
             _addShortcut("Reset");
 
             _shortcutsUpdate(app->getSettingsModel()->getShortcuts());
+
+            p.tabsObserver = ftk::ListObserver<models::ColorTab>::create(
+                app->getColorTabsModel()->observeTabs(),
+                [this](const std::vector<models::ColorTab>& value)
+                {
+                    for (const auto& name : { "CloseTab", "PrevTab", "NextTab" })
+                    {
+                        _actions[name]->setEnabled(value.size() > 1);
+                    }
+                });
 
 #if !defined(TLRENDER_OCIO)
             _actions["OCIO"]->setEnabled(false);

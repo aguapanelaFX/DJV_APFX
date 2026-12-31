@@ -53,11 +53,34 @@ namespace djv
             _audioChannel();
             _mediaReferences();
             _compare();
+            _frameStore();
             _tileCompare();
             _reviewRestore();
             _frames();
             _refresh();
             _persistence();
+        }
+
+        void FilesModelTest::_frameStore()
+        {
+            // The frame store: a stored frame is the comparison's B until it
+            // is let go.
+            auto settings = createTestSettings(_context);
+            auto model = models::FilesModel::create(settings);
+            FTK_CHECK(!model->getFrameStore().has_value());
+            FTK_CHECK(!model->getCompareFrameStore().has_value());
+
+            models::StoredFrame stored;
+            stored.frame.time = OTIO_NS::RationalTime(3.0, 24.0);
+            stored.label = "render.0003.exr 3";
+            model->setFrameStore(stored);
+            FTK_CHECK(stored == *model->getFrameStore());
+            FTK_CHECK(model->getCompareFrameStore().has_value());
+            FTK_CHECK(stored.frame == *model->getCompareFrameStore());
+
+            model->setFrameStore(std::nullopt);
+            FTK_CHECK(!model->getFrameStore().has_value());
+            FTK_CHECK(!model->getCompareFrameStore().has_value());
         }
 
         void FilesModelTest::_files()
@@ -345,6 +368,48 @@ namespace djv
             FTK_CHECK(1 == model->getBIndexes().size());
             FTK_CHECK(0 == model->getAIndex());
             FTK_CHECK(model->getA() == model->getActive()[0]);
+
+            // Turning the tiles on shows every file that is open: from the
+            // one "B" of another mode, the others in their order (#997).
+            options.compare = tl::Compare::Tile;
+            model->setCompareOptions(options);
+            FTK_CHECK(std::vector<int>({ 1, 2, 3 }) == model->getBIndexes());
+            FTK_CHECK(4 == model->getActive().size());
+
+            // And from no comparison and no "B", whichever file is "A".
+            options.compare = tl::Compare::None;
+            model->setCompareOptions(options);
+            model->clearB();
+            model->setA(2);
+            options.compare = tl::Compare::Tile;
+            model->setCompareOptions(options);
+            FTK_CHECK(2 == model->getAIndex());
+            FTK_CHECK(std::vector<int>({ 0, 1, 3 }) == model->getBIndexes());
+
+            // Once on, the "B" files are the ones chosen: another option
+            // changing does not bring the rest back.
+            model->setB(0, false);
+            model->setB(3, false);
+            FTK_CHECK(std::vector<int>({ 1 }) == model->getBIndexes());
+            options.wipeCenter = ftk::V2F(.25F, .5F);
+            model->setCompareOptions(options);
+            FTK_CHECK(std::vector<int>({ 1 }) == model->getBIndexes());
+
+            // Two files open are two tiles, and one is itself.
+            {
+                auto two = models::FilesModel::create(settings);
+                two->add(makeItem("file0.exr"));
+                two->add(makeItem("file1.exr"));
+                two->setA(0);
+                tl::CompareOptions tile;
+                tile.compare = tl::Compare::Tile;
+                two->setCompareOptions(tile);
+                FTK_CHECK(std::vector<int>({ 1 }) == two->getBIndexes());
+                auto one = models::FilesModel::create(settings);
+                one->add(makeItem("file0.exr"));
+                one->setCompareOptions(tile);
+                FTK_CHECK(one->getBIndexes().empty());
+            }
         }
 
         void FilesModelTest::_reviewRestore()

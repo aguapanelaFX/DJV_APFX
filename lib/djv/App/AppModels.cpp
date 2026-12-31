@@ -86,11 +86,11 @@ namespace djv
                 !p.colorModel->getExtColorSpaces().empty();
             set.lut = p.colorModel->getLUTOptions() != tl::LUTOptions();
 #endif // TLRENDER_OCIO
-            set.color =
+            set.adjust =
                 display.color != defaults.color ||
+                display.levels != defaults.levels ||
                 display.exposure != defaults.exposure ||
                 display.softClip != defaults.softClip;
-            set.levels = display.levels != defaults.levels;
 
             p.colorResetDialog = ui::ColorResetDialog::create(_context, set);
             p.colorResetDialog->open(p.mainWindow);
@@ -105,8 +105,8 @@ namespace djv
                             {
                                 { "ocio", value.ocio },
                                 { "lut", value.lut },
-                                { "color", value.color },
-                                { "levels", value.levels }
+                                { "color", value.adjust },
+                                { "levels", value.adjust }
                             });
                     }
                 });
@@ -205,8 +205,11 @@ namespace djv
             p.recentDirsModel->save();
             p.viewportModel->save();
             p.colorModel->save();
+            p.displaysModel->save();
+            p.colorTabsModel->save();
             p.audioModel->save();
             p.toolsModel->save();
+            p.drawModel->save();
             p.settingsModel->save();
             getSettings()->save();
         }
@@ -382,6 +385,7 @@ namespace djv
             fileBrowserSystem->setRecentDirsModel(p.recentDirsModel);
 
             p.colorModel = models::ColorModel::create(_context, getSettings());
+            p.displaysModel = models::DisplaysModel::create(_context, getSettings(), p.colorModel);
 #if defined(TLRENDER_OCIO)
             if (p.cmdLine.ocioFileName->found() ||
                 p.cmdLine.ocioInput->found() ||
@@ -435,6 +439,8 @@ namespace djv
 #endif // TLRENDER_OCIO
 
             p.viewportModel = models::ViewportModel::create(_context, getSettings());
+            p.colorTabsModel = models::ColorTabsModel::create(
+                getSettings(), p.colorModel, p.viewportModel);
 
             p.audioModel = models::AudioModel::create(_context, getSettings());
 
@@ -444,6 +450,7 @@ namespace djv
 
             p.markersModel = models::MarkersModel::create();
             p.annotationsModel = models::AnnotationsModel::create();
+            p.exportQueue = models::ExportQueue::create(_context);
             p.drawModel = models::DrawModel::create(getSettings());
             p.reviewMarkers = ftk::ObservableList<int>::create();
             // Introspection: what the models hold right now, as opposed to
@@ -469,6 +476,19 @@ namespace djv
                 [this](const nlohmann::json& args)
                 {
                     _exportMovieCommand(args);
+                });
+
+            // A tablet ends the application by suspending it, with no quit
+            // to save at: everything is written as it goes to the
+            // background, as it is at the clean quit.
+            p.suspendedObserver = ftk::Observer<bool>::create(
+                observeSuspended(),
+                [this](bool value)
+                {
+                    if (value)
+                    {
+                        _saveSettings();
+                    }
                 });
         }
 
@@ -524,7 +544,7 @@ namespace djv
                     }
                     else if (auto player = p.player->get())
                     {
-                        player->setIOOptions(p.settingsModel->getIOOptions());
+                        player->setIOOptions(p.settingsModel->getPlayerIOOptions());
                     }
                 });
 
@@ -882,16 +902,16 @@ namespace djv
         void App::_viewUpdate(const ftk::V2I& pos, double zoom, bool frame)
         {
             FTK_P();
-            const ftk::Box2I& g = p.mainWindow->getViewport()->getGeometry();
-            float scale = 1.F;
             if (p.secondaryWindow)
             {
-                const ftk::Size2I& secondarySize = p.secondaryWindow->getViewport()->getGeometry().size();
-                if (g.isValid() && secondarySize.isValid())
-                {
-                    scale = secondarySize.w / static_cast<float>(g.w());
-                }
-                p.secondaryWindow->setView(pos * scale, zoom * scale, frame);
+                // The secondary window makes of it what its zoom says:
+                // nothing, fitting the picture, or the same view scaled to
+                // its own size.
+                p.secondaryWindow->setView(
+                    pos,
+                    zoom,
+                    frame,
+                    p.mainWindow->getViewport()->getGeometry().size());
             }
         }
 

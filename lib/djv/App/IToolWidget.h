@@ -38,6 +38,8 @@ namespace djv
         public:
             DJV_APP_API virtual ~IToolWidget() = 0;
 
+            //! Get the tool's name, the one its ToolInfo in the tools model
+            //! has.
             DJV_APP_API const std::string& getToolName() const;
 
             //! Scroll to the named section. Tools that lay their content out in
@@ -46,6 +48,9 @@ namespace djv
             DJV_APP_API virtual void scrollTo(const std::string& section);
 
             DJV_APP_API void tickEvent(bool, bool, const ftk::TickEvent&) override;
+
+            //! Get the names of the tool's sections.
+            DJV_APP_API std::vector<std::string> getSections() const;
 
             //! Open the named section and scroll to it.
             DJV_APP_API void openSection(const std::string& section);
@@ -61,6 +66,9 @@ namespace djv
             void _loadSettings(const std::map<std::string, std::shared_ptr<ftk::Bellows> >&);
             void _bellowsSave();
             void _saveSettings(const std::map<std::string, std::shared_ptr<ftk::Bellows> >&);
+
+            //! Add a widget to the tool's header, before the close button.
+            DJV_APP_API void _addHeaderWidget(const std::shared_ptr<ftk::IWidget>&);
 
             DJV_APP_API void _setWidget(const std::shared_ptr<ftk::IWidget>&);
 
@@ -91,6 +99,9 @@ namespace djv
 
             DJV_APP_API static std::shared_ptr<ToolWidgetFactory> create();
 
+            //! Add the function that makes a tool's widget, by the name of the
+            //! tool's ToolInfo in the tools model. The widget is made when the
+            //! tool is first opened.
             DJV_APP_API void addTool(const std::string& name, const ToolWidgetFnc&);
 
             DJV_APP_API std::shared_ptr<IToolWidget> createTool(

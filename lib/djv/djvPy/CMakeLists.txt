@@ -37,7 +37,7 @@ configure_file(__main__.py ${DJV_PYTHON_PACKAGE_DIR}/__main__.py COPYONLY)
 # a wheel, where tlRender's and feather-tk's libraries are in the packages
 # beside it (DJV_INSTALL_RPATH_EXTRA, relative to lib).
 file(RELATIVE_PATH DJV_PYTHON_LIB_RPATH
-    /prefix/${DJV_PYTHON_INSTALL_DIR} /prefix/lib)
+    /prefix/${DJV_PYTHON_INSTALL_DIR} /prefix/${CMAKE_INSTALL_LIBDIR})
 set(RPATH_ORIGIN)
 if(APPLE)
     set(RPATH_ORIGIN "@loader_path")
@@ -48,10 +48,34 @@ if(RPATH_ORIGIN)
     set(RPATHS "${RPATH_ORIGIN}/${DJV_PYTHON_LIB_RPATH}")
     foreach(path ${DJV_INSTALL_RPATH_EXTRA})
         file(RELATIVE_PATH path_from_module
-            /prefix/${DJV_PYTHON_INSTALL_DIR} /prefix/lib/${path})
+            /prefix/${DJV_PYTHON_INSTALL_DIR} /prefix/${CMAKE_INSTALL_LIBDIR}/${path})
         list(APPEND RPATHS "${RPATH_ORIGIN}/${path_from_module}")
     endforeach()
     set_target_properties(_djv PROPERTIES INSTALL_RPATH "${RPATHS}")
+endif()
+
+install(TARGETS _djv
+    LIBRARY DESTINATION ${DJV_PYTHON_INSTALL_DIR}
+    RUNTIME DESTINATION ${DJV_PYTHON_INSTALL_DIR})
+install(
+    FILES
+        __init__.py
+        __main__.py
+    DESTINATION ${DJV_PYTHON_INSTALL_DIR})
+
+# Installed on every platform: the launcher runs it from here, and it is the
+# worked example the documentation points at.
+if(NOT SKBUILD)
+    install(
+        DIRECTORY ${PROJECT_SOURCE_DIR}/examples/python
+        DESTINATION examples)
+endif()
+
+# A cross build has no stubs: writing them imports the module, which the
+# machine doing the building cannot run. Nor the launchers, which name its
+# interpreter.
+if(CMAKE_CROSSCOMPILING)
+    return()
 endif()
 
 # Type stubs: the signatures of a compiled module in a form editors and
@@ -68,6 +92,42 @@ else()
     set(DJV_STUBGEN ${NB_DIR}/stubgen.py)
 endif()
 set(DJV_PYTHON_STUB ${DJV_PYTHON_PACKAGE_DIR}/_djv/__init__.pyi)
+# Where a library's headers are, from its target's include directories:
+# the one that has the given header in it. A source build's and an
+# installed package's alike, for doc_stub.py.
+function(djv_find_headers out target header)
+    set(found)
+    if(TARGET ${target})
+        get_target_property(dirs ${target} INTERFACE_INCLUDE_DIRECTORIES)
+        foreach(dir ${dirs})
+            string(REGEX REPLACE "^\\$<BUILD_INTERFACE:(.*)>$" "\\1" dir "${dir}")
+            if(NOT dir MATCHES "^\\$<" AND EXISTS ${dir}/${header})
+                get_filename_component(found ${dir}/${header} DIRECTORY)
+                get_filename_component(found ${found}/.. ABSOLUTE)
+                break()
+            endif()
+        endforeach()
+    endif()
+    set(${out} ${found} PARENT_SCOPE)
+endfunction()
+# tlRender's and feather-tk's, for their classes the stubs have: the
+# observables of DJV's types.
+djv_find_headers(DJV_TL_HEADERS tlRender::tlCore tlRender/Core/Time.h)
+djv_find_headers(DJV_FTK_HEADERS ftk::ftkCore ftk/Core/Observable.h)
+set(DJV_DOC_HEADERS --headers ${PROJECT_SOURCE_DIR}/lib/djv)
+foreach(dir ${DJV_TL_HEADERS} ${DJV_FTK_HEADERS})
+    list(APPEND DJV_DOC_HEADERS --headers ${dir})
+endforeach()
+# The GPU renderers' libraries as well, where they are built: the UI
+# libraries load them, and the module could not be imported without their
+# being found.
+set(DJV_STUB_GPU_DIRS)
+if(TARGET tlGPU)
+    list(APPEND DJV_STUB_GPU_DIRS --dll-dir $<TARGET_FILE_DIR:tlGPU>)
+endif()
+if(TARGET ftk::ftkGPU)
+    list(APPEND DJV_STUB_GPU_DIRS --dll-dir $<TARGET_FILE_DIR:ftk::ftkGPU>)
+endif()
 add_custom_command(
     OUTPUT ${DJV_PYTHON_STUB}
     COMMAND ${CMAKE_COMMAND} -E rm -rf ${DJV_PYTHON_PACKAGE_DIR}/_djv
@@ -87,6 +147,7 @@ add_custom_command(
         --dll-dir $<TARGET_FILE_DIR:ftk::ftkCore>
         --dll-dir $<TARGET_FILE_DIR:ftk::ftkGL>
         --dll-dir $<TARGET_FILE_DIR:ftk::ftkUI>
+        ${DJV_STUB_GPU_DIRS}
         --dll-dir ${CMAKE_INSTALL_PREFIX}/bin
         --
         ${DJV_STUBGEN}
@@ -99,6 +160,16 @@ add_custom_command(
         # in the build environment instead.
         -i ${CMAKE_INSTALL_PREFIX}/python
         -O ${DJV_PYTHON_PACKAGE_DIR}
+    # The headers' comments, as the stubs' docstrings: the bindings have
+    # almost none of their own. See etc/Python/doc_stub.py.
+    COMMAND ${Python_EXECUTABLE}
+        ${PROJECT_SOURCE_DIR}/etc/Python/doc_stub.py
+        ${DJV_DOC_HEADERS}
+        --bindings ${PROJECT_SOURCE_DIR}/lib/djv
+        ${DJV_PYTHON_PACKAGE_DIR}/_djv/__init__.pyi
+        ${DJV_PYTHON_PACKAGE_DIR}/_djv/models.pyi
+        ${DJV_PYTHON_PACKAGE_DIR}/_djv/ui.pyi
+        ${DJV_PYTHON_PACKAGE_DIR}/_djv/app.pyi
     # The modules this one imports, where they are built here rather
     # than installed: they have to exist by the time it is imported.
     DEPENDS
@@ -107,6 +178,7 @@ add_custom_command(
         $<TARGET_NAME_IF_EXISTS:_feather_tk>
         ${DJV_STUBGEN}
         ${PROJECT_SOURCE_DIR}/etc/Python/make_stub.py
+        ${PROJECT_SOURCE_DIR}/etc/Python/doc_stub.py
     COMMENT "Generating the djv type stubs")
 add_custom_target(_djv_stub ALL DEPENDS ${DJV_PYTHON_STUB})
 file(TOUCH ${DJV_PYTHON_PACKAGE_DIR}/py.typed)
@@ -123,22 +195,17 @@ add_custom_command(
         ${DJV_PYTHON_PACKAGE_DIR}/_djv/ui.pyi
         ${DJV_PYTHON_PACKAGE_DIR}/_djv/app.pyi)
 
-install(TARGETS _djv
-    LIBRARY DESTINATION ${DJV_PYTHON_INSTALL_DIR}
-    RUNTIME DESTINATION ${DJV_PYTHON_INSTALL_DIR})
 install(
-    FILES
-        __init__.py
-        __main__.py
-        ${DJV_PYTHON_PACKAGE_DIR}/py.typed
+    FILES ${DJV_PYTHON_PACKAGE_DIR}/py.typed
     DESTINATION ${DJV_PYTHON_INSTALL_DIR})
 install(
     DIRECTORY ${DJV_PYTHON_PACKAGE_DIR}/_djv
     DESTINATION ${DJV_PYTHON_INSTALL_DIR})
 
-# The rest is for a source build: a wheel runs the C++ application with the
+# The rest is for a build of everything from source, since the launchers name
+# the modules built beside this one. A wheel runs the C++ application with the
 # djv command, and its bindings are imported from where pip put them.
-if(SKBUILD)
+if(DJV_TLRENDER_PACKAGE)
     return()
 endif()
 
@@ -255,9 +322,3 @@ exec \"${Python_EXECUTABLE}\" \"$dir/../examples/python/main.py\" \"$@\"
         DESTINATION bin
         RENAME djv-python)
 endif()
-
-# Installed on every platform: the launcher runs it from here, and it is the
-# worked example the documentation points at.
-install(
-    DIRECTORY ${PROJECT_SOURCE_DIR}/examples/python
-    DESTINATION examples)

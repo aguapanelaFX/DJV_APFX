@@ -3,6 +3,8 @@
 
 #include <djv/UI/AudioPopup.h>
 
+#include <djv/UI/Tooltips.h>
+
 #include <djv/Models/AudioModel.h>
 
 #include <ftk/UI/IntEditSlider.h>
@@ -36,13 +38,15 @@ namespace djv
             p.muteButton = ftk::ToolButton::create(context);
             p.muteButton->setIcon("Mute");
             p.muteButton->setCheckable(true);
-            p.muteButton->setTooltip("Mute the audio");
+            p.muteButton->setTooltip(tooltip("Audio/MuteButton"));
 
             p.volumeSlider = ftk::IntEditSlider::create(context);
+            // The popup is only as wide as what is in it asks for.
+            p.volumeSlider->setSliderOptional(false);
             p.volumeSlider->setRange(0, 100);
             p.volumeSlider->setStep(1);
             p.volumeSlider->setLargeStep(10);
-            p.volumeSlider->setTooltip("Audio volume");
+            p.volumeSlider->setTooltip(tooltip("Audio/Volume"));
 
             auto layout = ftk::HorizontalLayout::create(context);
             layout->setMarginRole(ftk::SizeRole::MarginSmall);

@@ -33,6 +33,202 @@
       ]
     },
     {
+      "id": "review-pen-mouse-tool",
+      "strict": true,
+      "window": { "w": 1000, "h": 600, "splitter2": 0.55 },
+      "setup": [
+        { "open": "etc/SampleData/Counter.#.png" },
+        { "frame": 5 },
+        { "tool": "Review" },
+        { "command": "View/MouseTool_1", "args": { "value": true } },
+        { "click": "Review.Pen" },
+        { "expect": "Review.Pen", "checked": true },
+        { "drag": [
+            ["MainWindow.Viewport", 0.3, 0.6],
+            ["MainWindow.Viewport", 0.5, 0.4],
+            ["MainWindow.Viewport", 0.6, 0.6] ] },
+        { "expect": "Review.Undo", "enabled": true },
+        { "command": "View/MouseTool_2", "args": { "value": true } },
+        { "expect": "Review.Pen", "checked": false },
+        { "click": "Review.Pen" },
+        { "expect": "Review.Pen", "checked": true }
+      ]
+    },
+    {
+      "id": "toolbar-fits",
+      "strict": true,
+      "window": { "w": 1920, "h": 600 },
+      "setup": [
+        { "open": "etc/SampleData/Counter.#.png" },
+        { "expect": "ToolBarRow.Overflow", "visible": false },
+        { "expect": "View.MouseTool", "checked": false },
+        { "click": "View.MouseTool" },
+        { "expect": "View.MouseTool", "checked": true },
+        { "click": "View.MouseTool" },
+        { "expect": "View.MouseTool", "checked": false },
+        { "expect": "Compare.Mode", "checked": false },
+        { "click": "Compare.Mode" },
+        { "expect": "Compare.Mode", "checked": true },
+        { "click": "Compare.Mode" },
+        { "expect": "Compare.Mode", "checked": false }
+      ]
+    },
+    {
+      "id": "toolbar-overflow",
+      "strict": true,
+      "window": { "w": 480, "h": 600 },
+      "setup": [
+        { "open": "etc/SampleData/Counter.#.png" },
+        { "expect": "ToolBarRow.Overflow", "visible": true },
+        { "click": "ToolBarRow.Overflow" }
+      ]
+    },
+    {
+      "id": "review-constrain",
+      "strict": true,
+      "window": { "w": 1000, "h": 600, "splitter2": 0.55 },
+      "setup": [
+        { "open": "etc/SampleData/Counter.#.png" },
+        { "frame": 4 },
+        { "tool": "Review" },
+        { "expect": "Review.Constrain", "checked": false },
+        { "click": "Review.Constrain" },
+        { "expect": "Review.Constrain", "checked": true },
+        { "click": "Review.Rectangle" },
+        { "drag": [["MainWindow.Viewport", 0.2, 0.3], ["MainWindow.Viewport", 0.45, 0.5]] },
+        { "expect": "Review.Undo", "enabled": true },
+        { "command": "Review/Constrain", "args": { "value": false } },
+        { "expect": "Review.Constrain", "checked": false },
+        { "click": "Review.Ellipse" },
+        { "drag": [["MainWindow.Viewport", 0.55, 0.3], ["MainWindow.Viewport", 0.8, 0.5]], "hold": "Shift" },
+        { "expect": "Review.Undo", "enabled": true }
+      ]
+    },
+    {
+      "id": "review-onion-skin-drawings",
+      "strict": true,
+      "window": { "w": 1000, "h": 600, "splitter2": 0.55 },
+      "setup": [
+        { "open": "etc/SampleData/Counter.#.png" },
+        { "tool": "Review" },
+        { "frame": 1 },
+        { "click": "Review.Rectangle" },
+        { "drag": [["MainWindow.Viewport", 0.2, 0.3], ["MainWindow.Viewport", 0.45, 0.6]] },
+        { "frame": 8 },
+        { "click": "Review.Ellipse" },
+        { "drag": [["MainWindow.Viewport", 0.55, 0.3], ["MainWindow.Viewport", 0.8, 0.6]] },
+        { "frame": 4 },
+        { "click": "Review.OnionSkin" },
+        { "expect": "Review.OnionSkin", "checked": true },
+        { "expect": "Review.OnionSkinMode", "text": "Frames" },
+        { "click": "Review.OnionSkinMode" },
+        { "key": "Down" },
+        { "key": "Return" },
+        { "expect": "Review.OnionSkinMode", "text": "Drawings" }
+      ]
+    },
+    {
+      "id": "review-shapes",
+      "strict": true,
+      "window": { "w": 1000, "h": 600, "splitter2": 0.55 },
+      "setup": [
+        { "open": "etc/SampleData/Counter.#.png" },
+        { "frame": 4 },
+        { "tool": "Review" },
+        { "click": "Review.Rectangle" },
+        { "expect": "Review.Rectangle", "checked": true },
+        { "drag": [["MainWindow.Viewport", 0.2, 0.3], ["MainWindow.Viewport", 0.45, 0.6]] },
+        { "expect": "Review.Undo", "enabled": true },
+        { "click": "Review.Arrow" },
+        { "expect": "Review.Rectangle", "checked": false },
+        { "expect": "Review.Arrow", "checked": true },
+        { "drag": [["MainWindow.Viewport", 0.55, 0.7], ["MainWindow.Viewport", 0.75, 0.4]] },
+        { "click": "Review.Text" },
+        { "expect": "Review.Text", "checked": true },
+        { "click": ["MainWindow.Viewport", 0.5, 0.2] },
+        { "text": "Check the sky" },
+        { "key": "Return" },
+        { "click": "Review.Select" },
+        { "expect": "Review.Text", "checked": false },
+        { "expect": "Review.Select", "checked": true },
+        { "click": ["MainWindow.Viewport", 0.2, 0.45] },
+        { "key": "Delete" },
+        { "expect": "Review.Undo", "enabled": true }
+      ]
+    },
+    {
+      "id": "review-tool-shortcuts",
+      "strict": true,
+      "window": { "w": 1000, "h": 600, "splitter2": 0.55 },
+      "setup": [
+        { "open": "etc/SampleData/Counter.#.png" },
+        { "tool": "Review" },
+        { "action": "Review/Text" },
+        { "expect": "Review.Text", "checked": true },
+        { "action": "Review/Select" },
+        { "expect": "Review.Select", "checked": true },
+        { "expect": "Review.Text", "checked": false },
+        { "action": "Review/Text" },
+        { "expect": "Review.Text", "checked": true },
+        { "expect": "Review.Select", "checked": false }
+      ]
+    },
+    {
+      "id": "review-text-shortcut",
+      "strict": true,
+      "window": { "w": 1000, "h": 600, "splitter2": 0.55 },
+      "setup": [
+        { "open": "etc/SampleData/Counter.#.png" },
+        { "tool": "Review" },
+        { "click": "Review.Text" },
+        { "click": ["MainWindow.Viewport", 0.5, 0.2] },
+        { "text": "Check the sky" },
+        { "expect": "Review.Undo", "enabled": false },
+        { "key": "J", "modifier": "Ctrl" },
+        { "expect": "Review.Undo", "enabled": true }
+      ]
+    },
+    {
+      "id": "review-text-cursor",
+      "strict": true,
+      "window": { "w": 1000, "h": 600, "splitter2": 0.55 },
+      "setup": [
+        { "open": "etc/SampleData/Counter.#.png" },
+        { "tool": "Review" },
+        { "click": "Review.Text" },
+        { "click": ["MainWindow.Viewport", 0.3, 0.2] },
+        { "text": "Check the sky" },
+        { "key": "Left" },
+        { "key": "Left" },
+        { "key": "Left" },
+        { "text": "blue " },
+        { "key": "Right", "modifier": "Shift" },
+        { "key": "Right", "modifier": "Shift" },
+        { "key": "Right", "modifier": "Shift" },
+        { "expect": "Review.Undo", "enabled": false }
+      ]
+    },
+    {
+      "id": "shortcuts-first-click",
+      "strict": true,
+      "window": { "w": 1200, "h": 800, "splitter2": 0.5 },
+      "setup": [
+        { "tool": "Settings", "expand": ["Shortcuts"] },
+        { "scroll": ["MainWindow.Tools", 0.5, 0.5], "delta": [0, -10] },
+        { "scroll": ["MainWindow.Tools", 0.5, 0.5], "delta": [0, -10] },
+        { "scroll": ["MainWindow.Tools", 0.5, 0.5], "delta": [0, -10] },
+        { "scroll": ["MainWindow.Tools", 0.5, 0.5], "delta": [0, -10] },
+        { "scroll": ["MainWindow.Tools", 0.5, 0.5], "delta": [0, -10] },
+        { "scroll": ["MainWindow.Tools", 0.5, 0.5], "delta": [0, -10] },
+        { "scroll": ["MainWindow.Tools", 0.5, 0.5], "delta": [0, -10] },
+        { "scroll": ["MainWindow.Tools", 0.5, 0.5], "delta": [0, -10] },
+        { "wait": 0.3 },
+        { "click": ["MainWindow.Tools", 0.55, 0.5] },
+        { "wait": 0.3 },
+        { "expect": "Shortcuts.Edit", "visible": true }
+      ]
+    },
+    {
       "id": "press-release",
       "strict": true,
       "window": { "w": 1000, "h": 600, "splitter2": 0.55 },
@@ -56,6 +252,20 @@
         { "expect": "Review.MarkerEdit", "visible": false },
         { "command": "Review/AddNote" },
         { "expect": "Review.MarkerEdit", "visible": true }
+      ]
+    },
+    {
+      "id": "marker-tool-opened-after",
+      "strict": true,
+      "window": { "w": 1000, "h": 600, "splitter2": 0.55 },
+      "setup": [
+        { "open": "etc/SampleData/Counter.#.png" },
+        { "markers": [
+            { "frame": 1, "text": "Made before the tool." },
+            { "range": [3, 7], "name": "Range" } ] },
+        { "tool": "Review" },
+        { "expect": "Review.Marker0", "visible": true },
+        { "expect": "Review.Marker1", "visible": true }
       ]
     },
     {
@@ -176,6 +386,280 @@
       ]
     },
     {
+      "id": "marker-time",
+      "strict": true,
+      "window": { "w": 1000, "h": 600 },
+      "setup": [
+        { "open": "etc/SampleData/Counter.#.png" },
+        { "tool": "Review" },
+        { "command": "Review/AddNote" },
+        { "text": "Moved" },
+        { "click": "Review.MarkerStart" },
+        { "text": "00:00:00:05" },
+        { "key": "Return" },
+        { "expect": "Review.MarkerEdit", "visible": true },
+        { "expect": "Review.MarkerStart", "contains": "00:00:00:05" },
+        { "click": "MainWindow.Viewport" },
+        { "expect": "Review.MarkerEdit", "visible": false }
+      ]
+    },
+    {
+      "id": "marker-time-step",
+      "strict": true,
+      "window": { "w": 1000, "h": 600 },
+      "setup": [
+        { "open": "etc/SampleData/Counter.#.png" },
+        { "tool": "Review" },
+        { "markers": [
+            { "range": [1, 3], "name": "Train pass", "text": "Hold the timing." },
+            { "frame": 3, "text": "Late." } ] },
+        { "click": "Review.Marker0", "count": 2 },
+        { "expect": "Review.MarkerEdit", "visible": true },
+        { "click": ["Review.MarkerStart", 0.96, 0.25] },
+        { "expect": "Review.MarkerEdit", "visible": true },
+        { "expect": "Review.MarkerStart", "contains": "00:00:00:02" },
+        { "expect": "Review.MarkerEnd", "contains": "00:00:00:04" },
+        { "click": "Review.MarkerEnd" },
+        { "key": "Up" },
+        { "key": "Up" },
+        { "expect": "Review.MarkerEnd", "contains": "00:00:00:06" },
+        { "click": "Review.MarkerStart" },
+        { "text": "00:00:00:09" },
+        { "key": "Return" },
+        { "expect": "Review.MarkerStart", "contains": "00:00:00:05" },
+        { "expect": "Review.MarkerEnd", "contains": "00:00:00:09" },
+        { "key": "Down" },
+        { "expect": "Review.MarkerStart", "contains": "00:00:00:04" },
+        { "expect": "Review.MarkerEnd", "contains": "00:00:00:08" },
+        { "press": ["Review.MarkerStart", 0.96, 0.75] },
+        { "wait": 1.0 },
+        { "release": ["Review.MarkerStart", 0.96, 0.75] },
+        { "expect": "Review.MarkerEdit", "visible": true },
+        { "expect": "Review.MarkerStart", "contains": "00:00:00:0" },
+        { "click": "MainWindow.Viewport" },
+        { "expect": "Review.MarkerEdit", "visible": false }
+      ]
+    },
+    {
+      "id": "marker-name",
+      "strict": true,
+      "window": { "w": 1000, "h": 600 },
+      "setup": [
+        { "open": "etc/SampleData/Counter.#.png" },
+        { "tool": "Review" },
+        { "markers": [ { "frame": 2, "name": "Cut" } ] },
+        { "click": "Review.Marker0", "count": 2 },
+        { "expect": "Review.MarkerName", "contains": "Cut" },
+        { "click": "Review.MarkerName" },
+        { "key": "End" },
+        { "key": "Backspace" },
+        { "key": "Backspace" },
+        { "key": "Backspace" },
+        { "text": "Sc 12" },
+        { "key": "Return" },
+        { "expect": "Review.MarkerEdit", "visible": true },
+        { "click": "MainWindow.Viewport" },
+        { "expect": "Review.MarkerEdit", "visible": false },
+        { "expect": "Review.MarkerName", "visible": false },
+        { "click": "Review.Marker0", "count": 2 },
+        { "expect": "Review.MarkerName", "contains": "Sc 12" },
+        { "click": "Review.MarkerName" },
+        { "key": "End" },
+        { "key": "Backspace" },
+        { "key": "Backspace" },
+        { "key": "Backspace" },
+        { "key": "Backspace" },
+        { "key": "Backspace" },
+        { "key": "Escape" },
+        { "expect": "Review.MarkerEdit", "visible": false },
+        { "click": "Review.Marker0", "count": 2 },
+        { "expect": "Review.MarkerName", "text": "" }
+      ]
+    },
+    {
+      "id": "detect-cuts-dialog",
+      "strict": true,
+      "window": { "w": 1000, "h": 600 },
+      "setup": [
+        { "open": "etc/SampleData/Counter.#.png" },
+        { "action": "Timeline/DetectCuts" },
+        { "expect": "DetectCuts.Name", "visible": true },
+        { "expect": "DetectCuts.Name", "text": "" },
+        { "click": "DetectCuts.Name" },
+        { "text": "Shot" },
+        { "click": "DetectCuts.Detect" },
+        { "wait": 2.0 },
+        { "expect": "DetectCuts.Name", "visible": false },
+        { "action": "Timeline/DetectCuts" },
+        { "expect": "DetectCuts.Name", "text": "Shot" },
+        { "key": "Escape" },
+        { "key": "Escape" },
+        { "expect": "DetectCuts.Name", "visible": false }
+      ]
+    },
+    {
+      "id": "displays-hdr",
+      "strict": true,
+      "renderer": "OpenGL",
+      "window": { "w": 1000, "h": 700 },
+      "setup": [
+        { "open": "etc/SampleData/Counter.#.png" },
+        { "tool": "Displays" },
+        { "expect": "Displays.HDRTransfer", "visible": true },
+        { "expect": "Displays.HDRTransfer", "enabled": false },
+        { "expect": "Displays.HDRWhite", "enabled": false },
+        { "expect": "Displays.SecondaryHDR", "text": "SDR, same as viewport" },
+        { "expect": "Displays.Zoom", "text": "Fit" }
+      ]
+    },
+    {
+      "id": "displays-ocio",
+      "requires": ["TLRENDER_OCIO"],
+      "strict": true,
+      "window": { "w": 1000, "h": 700 },
+      "setup": [
+        { "open": "etc/SampleData/Counter.#.png" },
+        { "tool": "Displays" },
+        { "expect": "Displays.OCIO", "checked": false },
+        { "expect": "Displays.ViewportResolved", "text": "OCIO is off" },
+        { "click": "Displays.OCIO" },
+        { "expect": "Displays.OCIO", "checked": true },
+        { "expect": "Displays.ViewportDisplay", "visible": true },
+        { "expect": "Displays.ViewportResolved", "contains": " / " }
+      ]
+    },
+    {
+      "id": "bellows-check",
+      "strict": true,
+      "window": { "w": 1000, "h": 700 },
+      "setup": [
+        { "open": "etc/SampleData/Counter.#.png" },
+        { "tool": "View" },
+        { "expect": "View.Grid.Enabled", "checked": false },
+        { "click": ["View.Grid.Enabled", 4.0, 0.5] },
+        { "key": "Space" },
+        { "expect": "View.Grid.Enabled", "checked": true },
+        { "click": "View.Grid.Enabled" },
+        { "expect": "View.Grid.Enabled", "checked": false }
+      ]
+    },
+    {
+      "id": "start-at-zero",
+      "strict": true,
+      "window": { "w": 1000, "h": 600 },
+      "setup": [
+        { "open": "tests/capture/StartTimecode.otio" },
+        { "timeUnits": { "units": "Timecode" } },
+        { "expect": "Playback.CurrentFrame", "contains": "01:00:00:00" },
+        { "timeUnits": { "startAtZero": true } },
+        { "expect": "Playback.CurrentFrame", "contains": "00:00:00:00" },
+        { "command": "Playback/Seek", "args": { "frame": 5 } },
+        { "expect": "Playback.CurrentFrame", "contains": "00:00:00:05" },
+        { "timeUnits": { "startAtZero": false } },
+        { "expect": "Playback.CurrentFrame", "contains": "01:00:00:05" }
+      ]
+    },
+    {
+      "id": "time-frames-long",
+      "strict": true,
+      "window": { "w": 1000, "h": 600 },
+      "setup": [
+        { "open": "tests/capture/LongTimecode.otio" },
+        { "timeUnits": { "units": "Frames", "startAtZero": false } },
+        { "expect": "Playback.CurrentFrame", "contains": "1728000" },
+        { "command": "Playback/Seek", "args": { "frame": 5 } },
+        { "expect": "Playback.CurrentFrame", "contains": "1728005" }
+      ]
+    },
+    {
+      "id": "time-units-menu",
+      "strict": true,
+      "window": { "w": 1000, "h": 600 },
+      "setup": [
+        { "open": "tests/capture/StartTimecode.otio" },
+        { "timeUnits": { "units": "Frames", "startAtZero": false } },
+        { "click": "Playback.TimeUnits" },
+        { "key": "Up" },
+        { "key": "Up" },
+        { "key": "Return" },
+        { "wait": 0.2 },
+        { "expect": "Playback.CurrentFrame", "contains": "01:00:00:00" },
+        { "click": "Playback.TimeUnits" },
+        { "key": "Up" },
+        { "key": "Return" },
+        { "wait": 0.2 },
+        { "expect": "Playback.CurrentFrame", "contains": "00:00:00:00" },
+        { "click": "Playback.TimeUnits" },
+        { "key": "Up" },
+        { "key": "Return" },
+        { "wait": 0.2 },
+        { "expect": "Playback.CurrentFrame", "contains": "01:00:00:00" }
+      ]
+    },
+    {
+      "id": "playlist-open",
+      "strict": true,
+      "window": { "w": 1000, "h": 600 },
+      "setup": [
+        { "open": ["tests/capture/Playlist.otio", "etc/SampleData/Cubes.0001.exr"] },
+        { "tool": "Files" },
+        { "expect": "Files.FileThumbnail0", "visible": true },
+        { "expect": "Files.FileThumbnail1", "visible": true },
+        { "expect": "Files.FileThumbnail2", "visible": true }
+      ]
+    },
+    {
+      "id": "wipe-handles",
+      "strict": true,
+      "window": { "w": 1000, "h": 600 },
+      "setup": [
+        { "open": "etc/SampleData/Counter.#.png" },
+        { "command": "Compare/StoreFrame" },
+        { "tool": "Files", "expand": ["Compare"] },
+        { "expect": "Files.WipeHandles", "checked": true },
+        { "command": "Compare/WipeHandles", "args": { "value": false } },
+        { "expect": "Files.WipeHandles", "checked": false },
+        { "command": "Compare/WipeHandles" },
+        { "expect": "Files.WipeHandles", "checked": true }
+      ]
+    },
+    {
+      "id": "frame-store",
+      "strict": true,
+      "window": { "w": 1000, "h": 600 },
+      "setup": [
+        { "open": "etc/SampleData/Counter.#.png" },
+        { "command": "Playback/Seek", "args": { "frame": 3 } },
+        { "wait": 0.5 },
+        { "command": "Compare/StoreFrame" },
+        { "command": "Playback/Seek", "args": { "frame": 9 } },
+        { "wait": 1.0 },
+        { "expect": "Status.Indicator", "checked": true },
+        { "tool": "Files", "expand": ["Compare"] },
+        { "expect": "Files.FrameStore", "contains": "Counter.0.png 00:00:00:03" },
+        { "command": "Compare/ClearFrameStore" },
+        { "expect": "Status.Indicator", "checked": false },
+        { "expect": "Files.FrameStore", "visible": false }
+      ]
+    },
+    {
+      "id": "frame-store-close-all",
+      "strict": true,
+      "window": { "w": 1000, "h": 600 },
+      "setup": [
+        { "open": "etc/SampleData/Counter.#.png" },
+        { "wait": 0.5 },
+        { "command": "Compare/StoreFrame" },
+        { "tool": "Files", "expand": ["Compare"] },
+        { "command": "File/CloseAll" },
+        { "wait": 0.5 },
+        { "expect": "Status.Indicator", "checked": true },
+        { "expect": "Files.FrameStore", "contains": "Counter.0.png" },
+        { "command": "Compare/ClearFrameStore" },
+        { "expect": "Status.Indicator", "checked": false }
+      ]
+    },
+    {
       "id": "export-size",
       "strict": true,
       "window": { "w": 1000, "h": 700 },
@@ -223,6 +707,421 @@
       ]
     },
     {
+      "id": "export-queue",
+      "strict": true,
+      "window": { "w": 1000, "h": 900, "splitter2": 0.55 },
+      "setup": [
+        { "open": "etc/SampleData/Counter.#.png" },
+        { "exportDir": "{output}" },
+        { "tool": "Export" },
+        { "export": { "SeqExt": ".png", "ImageExt": ".png" } },
+        { "expect": "Export.Queue", "visible": false },
+        { "tab": "Sequence" },
+        { "expect": "Export.SeqExport", "enabled": true },
+        { "click": "Export.SeqExport" },
+        { "tab": "Image" },
+        { "click": "Export.ImageExport" },
+        { "expect": "Export.Queue", "visible": true },
+        { "wait": 3.0 },
+        { "expect": "Export.Queue.Name", "text": "Counter.png" },
+        { "expect": "Export.Queue.Status", "contains": "Done in " },
+        { "expect": "Export.Queue.Open", "visible": true },
+        { "expect": "Export.Queue.Total", "contains": "2 done, " }
+      ]
+    },
+    {
+      "id": "export-marker-frames",
+      "strict": true,
+      "window": { "w": 1000, "h": 900, "splitter2": 0.55 },
+      "setup": [
+        { "open": "etc/SampleData/Counter.#.png" },
+        { "exportDir": "{output}" },
+        { "markers": [
+          { "frame": 2 },
+          { "frame": 5 },
+          { "range": [8, 12], "name": "Range" } ] },
+        { "tool": "Export" },
+        { "export": { "SeqExt": ".png" } },
+        { "tab": "Sequence" },
+        { "expect": "Export.SeqFrames", "text": "In/Out Range" },
+        { "expect": "Export.SeqExport", "text": "Export Sequence" },
+        { "expect": "Export.SeqRange", "contains": "frames @" },
+        { "click": "Export.SeqFrames" },
+        { "key": "End" },
+        { "key": "Return" },
+        { "expect": "Export.SeqFrames", "text": "Markers" },
+        { "expect": "Export.SeqRange", "contains": "3 markers" },
+        { "expect": "Export.SeqExport", "text": "Export Marker Frames" },
+        { "expect": "Export.SeqExport", "enabled": true },
+        { "click": "Export.SeqExport" },
+        { "wait": 3.0 },
+        { "expect": "Export.Queue.Status", "contains": "Done in " }
+      ]
+    },
+    {
+      "id": "markers-per-file",
+      "strict": true,
+      "window": { "w": 1000, "h": 900, "splitter2": 0.55 },
+      "setup": [
+        { "open": "etc/SampleData/Counter.#.png" },
+        { "open": "etc/SampleData/ColorPattern.png" },
+        { "a": 0 },
+        { "markers": [
+          { "frame": 2 },
+          { "frame": 5 } ] },
+        { "tool": "Export" },
+        { "tab": "Sequence" },
+        { "click": "Export.SeqFrames" },
+        { "key": "End" },
+        { "key": "Return" },
+        { "expect": "Export.SeqRange", "contains": "2 markers" },
+        { "a": 1 },
+        { "expect": "Export.SeqRange", "contains": "No markers" },
+        { "markers": [
+          { "frame": 0 } ] },
+        { "expect": "Export.SeqRange", "contains": "1 marker" },
+        { "a": 0 },
+        { "expect": "Export.SeqRange", "contains": "2 markers" }
+      ]
+    },
+    {
+      "id": "tools-width",
+      "strict": true,
+      "requires": ["TLRENDER_OCIO"],
+      "window": { "w": 1000, "h": 900, "splitter2": 0.5 },
+      "setup": [
+        { "open": "etc/SampleData/ColorPattern.png" },
+        { "command": "Color/OCIO", "args": { "value": true } },
+        { "command": "Color/LUT", "args": { "fileName": "tests/capture/luts/Warm.cc", "order": "Pre-Config" } },
+        { "command": "Color/NewTab" },
+        { "command": "Color/NewTab" },
+        { "tool": "Audio", "expand": true },
+        { "expect": "Tool.Audio", "maxWidth": 300 },
+        { "expect": "Audio.Levels", "visible": true },
+        { "tool": "Color Picker", "expand": true },
+        { "expect": "Tool.Color Picker", "maxWidth": 300 },
+        { "tool": "Color", "expand": true },
+        { "expect": "Tool.Color", "maxWidth": 300 },
+        { "tool": "Displays", "expand": true },
+        { "expect": "Tool.Displays", "maxWidth": 300 },
+        { "tool": "Diagnostics", "expand": true },
+        { "expect": "Tool.Diagnostics", "maxWidth": 300 },
+        { "tool": "Export", "expand": true },
+        { "expect": "Tool.Export", "maxWidth": 300 },
+        { "tool": "Files", "expand": true },
+        { "expect": "Tool.Files", "maxWidth": 300 },
+        { "tool": "Information", "expand": true },
+        { "expect": "Tool.Information", "maxWidth": 300 },
+        { "tool": "Magnify", "expand": true },
+        { "expect": "Tool.Magnify", "maxWidth": 300 },
+        { "tool": "Messages", "expand": true },
+        { "expect": "Tool.Messages", "maxWidth": 300 },
+        { "tool": "Review", "expand": true },
+        { "expect": "Tool.Review", "maxWidth": 300 },
+        { "tool": "Scopes", "expand": true },
+        { "expect": "Tool.Scopes", "maxWidth": 300 },
+        { "tool": "Settings", "expand": true },
+        { "expect": "Tool.Settings", "maxWidth": 300 },
+        { "tool": "System Log", "expand": true },
+        { "expect": "Tool.System Log", "maxWidth": 300 },
+        { "tool": "View", "expand": true },
+        { "expect": "Tool.View", "maxWidth": 300 }
+      ]
+    },
+    {
+      "id": "color-look",
+      "strict": true,
+      "requires": ["TLRENDER_OCIO"],
+      "window": { "w": 1000, "h": 900, "splitter2": 0.5 },
+      "setup": [
+        { "open": "etc/SampleData/ColorPattern.png" },
+        { "tool": "Color", "expand": true },
+        { "expect": "Color.Look.AddLUT", "visible": true },
+        { "expect": "Color.Look.AddOCIO", "visible": false },
+        { "command": "Color/LUT", "args": { "fileName": "tests/capture/luts/Warm.cc", "order": "Post-Config" } },
+        { "wait": 0.2 },
+        { "expect": "Color.Look.AddLUT", "visible": false },
+        { "expect": "Color.OCIO.Value", "text": "Off" },
+        { "expect": "Color.Input", "visible": false },
+        { "expect": "Color.Display", "visible": false },
+        { "expect": "Color.Look.Value", "text": "Warm.cc" },
+        { "expect": "Color.LUT.File", "text": "Warm.cc" },
+        { "click": "Color.LUT.File" },
+        { "key": "Escape" },
+        { "key": "Up" },
+        { "expect": "Color.Look.Value", "text": "Cool.cc" },
+        { "command": "Color/PrevLUT" },
+        { "expect": "Color.Look.Value", "text": "Warm.cc" },
+        { "command": "Color/OCIO", "args": { "value": true } },
+        { "wait": 0.2 },
+        { "expect": "Color.Input", "visible": true },
+        { "expect": "Color.Look.Value", "text": "None" },
+        { "expect": "Color.Look.AddLUT", "visible": false },
+        { "expect": "Color.Look.AddOCIO", "visible": true },
+        { "expect": "Color.Look.AddOCIO", "enabled": true },
+        { "expect": "Color.Display.Value", "contains": ", Warm.cc" },
+        { "expect": "Color.Display.Add", "visible": false },
+        { "command": "Color/LUT", "args": { "order": "Pre-Config" } },
+        { "expect": "Color.Look.Value", "text": "Warm.cc" },
+        { "expect": "Color.LUT.File", "text": "Warm.cc" },
+        { "expect": "Color.Display.Add", "visible": true },
+        { "expect": "Color.Display.Add", "enabled": false },
+        { "command": "Color/OCIO", "args": { "look": "ACES 1.3 Reference Gamut Compression" } },
+        { "wait": 0.2 },
+        { "expect": "Color.Look.AddOCIO", "visible": false }
+      ]
+    },
+    {
+      "id": "color-adjust",
+      "strict": true,
+      "window": { "w": 1000, "h": 900, "splitter2": 0.5 },
+      "setup": [
+        { "open": "etc/SampleData/ColorPattern.png" },
+        { "tool": "Color", "expand": "Adjust" },
+        { "expect": "Color.Adjust.Value", "text": "None" },
+        { "expect": "Color.Adjust.Enabled", "enabled": false },
+        { "expect": "Color.Adjust.Saturation", "visible": false },
+        { "click": "Color.Adjust.Exposure" },
+        { "expect": "Color.Adjust.Value", "contains": "Exposure -" },
+        { "expect": "Color.Adjust.Enabled", "checked": true },
+        { "click": "Color.Adjust.Add" },
+        { "key": "Down" },
+        { "key": "Down" },
+        { "key": "Return" },
+        { "wait": 0.2 },
+        { "expect": "Color.Adjust.Saturation", "visible": true },
+        { "click": "Color.Adjust.Enabled" },
+        { "expect": "Color.Adjust.Value", "text": "Off" },
+        { "click": "Color.Adjust.Enabled" },
+        { "expect": "Color.Adjust.Value", "contains": "Exposure -" },
+        { "click": "Color.Adjust.Exposure.Menu" },
+        { "click": "Color.Adjust.Exposure.Menu" },
+        { "key": "Up" },
+        { "key": "Return" },
+        { "wait": 0.2 },
+        { "expect": "Color.Adjust.Exposure", "visible": true },
+        { "key": "Escape" },
+        { "click": "Color.Adjust.Exposure.Menu" },
+        { "key": "Up" },
+        { "key": "Return" },
+        { "wait": 0.2 },
+        { "expect": "Color.Adjust.Exposure", "visible": false },
+        { "expect": "Color.Adjust.Value", "text": "None" },
+        { "click": "Color.Adjust.Saturation" },
+        { "expect": "Color.Adjust.Value", "contains": "Saturation" },
+        { "click": "Color.Adjust.Reset" },
+        { "expect": "Color.Adjust.Value", "text": "None" },
+        { "expect": "Color.Adjust.Saturation", "visible": true }
+      ]
+    },
+    {
+      "id": "color-tabs",
+      "strict": true,
+      "requires": ["TLRENDER_OCIO"],
+      "window": { "w": 1000, "h": 900, "splitter2": 0.5 },
+      "setup": [
+        { "open": "etc/SampleData/ColorPattern.png" },
+        { "command": "Color/LUT", "args": { "fileName": "tests/capture/luts/Warm.cc", "order": "Pre-Config" } },
+        { "tool": "Color", "expand": "Look" },
+        { "expect": "Color.Tabs", "visible": false },
+        { "click": "Color.Tabs.Add" },
+        { "expect": "Color.Tabs", "visible": true },
+        { "command": "Color/NextLUT" },
+        { "expect": "Color.Look.Value", "text": "Cool.cc" },
+        { "expect": "Color.Tabs", "contains": "Cool" },
+        { "tab": "Warm" },
+        { "expect": "Color.Look.Value", "text": "Warm.cc" },
+        { "action": "Color/NextTab" },
+        { "expect": "Color.Look.Value", "text": "Cool.cc" },
+        { "click": "Color.Tabs.Menu" },
+        { "key": "Down" },
+        { "key": "Down" },
+        { "key": "Down" },
+        { "key": "Return" },
+        { "wait": 0.3 },
+        { "text": "Night" },
+        { "key": "Return" },
+        { "wait": 0.3 },
+        { "expect": "Color.Tabs", "contains": "Night" },
+        { "command": "Color/NextLUT" },
+        { "expect": "Color.Tabs", "contains": "Night" },
+        { "command": "Color/NextLUT" },
+        { "expect": "Color.Look.Value", "text": "Cool.cc" },
+        { "action": "Color/CloseTab" },
+        { "click": "ConfirmDialog.Cancel" },
+        { "expect": "Color.Tabs", "contains": "Night" },
+        { "action": "Color/CloseTab" },
+        { "click": "ConfirmDialog.OK" },
+        { "expect": "Color.Tabs", "visible": false },
+        { "expect": "Color.Look.Value", "text": "Warm.cc" },
+        { "click": "Color.Tabs.Add" },
+        { "expect": "Color.Tabs", "visible": true },
+        { "action": "Color/CloseTab" },
+        { "expect": "Color.Tabs", "visible": false }
+      ]
+    },
+    {
+      "id": "color-clip",
+      "strict": true,
+      "requires": ["TLRENDER_OCIO", "TLRENDER_EXR"],
+      "window": { "w": 1000, "h": 900, "splitter2": 0.5 },
+      "setup": [
+        { "open": "tests/capture/TwoColorSpaces.otio" },
+        { "command": "Color/OCIO", "args": { "value": true } },
+        { "tool": "Color" },
+        { "expect": "Color.Input.Value", "contains": "sRGB" },
+        { "command": "Frame/End" },
+        { "wait": 0.5 },
+        { "expect": "Color.Input.Value", "contains": "Linear" }
+      ]
+    },
+    {
+      "id": "open-too-large",
+      "window": { "w": 1000, "h": 700 },
+      "setup": [
+        { "open": "etc/SampleData/Counter.#.png" },
+        { "open": "tests/capture/TooLarge.png" },
+        { "expect": "MainWindow.TabBar", "contains": "Counter" },
+        { "expect": "MainWindow.StatusBar", "contains": "40000x2 is larger than the GPU can display" },
+        { "expect": "MainWindow.StatusBar", "contains": "Counter" }
+      ]
+    },
+    {
+      "id": "export-remove",
+      "strict": true,
+      "window": { "w": 1000, "h": 900, "splitter2": 0.55 },
+      "setup": [
+        { "open": "etc/SampleData/Counter.#.png" },
+        { "exportDir": "{output}" },
+        { "tool": "Export" },
+        { "export": { "ImageExt": ".png" } },
+        { "tab": "Image" },
+        { "expect": "Export.ImageExport", "enabled": true },
+        { "click": "Export.ImageExport" },
+        { "wait": 2.0 },
+        { "expect": "Export.Queue.Status", "contains": "Done in " },
+        { "expect": "Export.Queue.Total", "visible": false },
+        { "click": "Export.Queue.Cancel" },
+        { "expect": "Export.Queue", "visible": false }
+      ]
+    },
+    {
+      "id": "view-dither",
+      "strict": true,
+      "window": { "w": 1000, "h": 700 },
+      "setup": [
+        { "open": "etc/SampleData/Counter.#.png" },
+        { "tool": "View", "expand": ["Options"] },
+        { "expect": "View.Options.Dither", "checked": false },
+        { "click": "View.Options.Dither" },
+        { "expect": "View.Options.Dither", "checked": true }
+      ]
+    },
+    {
+      "id": "settings-reset-renderer",
+      "strict": true,
+      "requires": ["ftk_GPU"],
+      "systems": ["Linux"],
+      "window": { "w": 1000, "h": 700 },
+      "setup": [
+        { "open": "etc/SampleData/Counter.#.png" },
+        { "tool": "Settings", "expand": ["Graphics"] },
+        { "expect": "Settings.Graphics.Renderer", "text": "Vulkan" },
+        { "click": "Settings.Graphics.Renderer" },
+        { "key": "Up" },
+        { "key": "Return" },
+        { "expect": "Settings.Graphics.Renderer", "text": "OpenGL" },
+        { "click": "Settings.Reset" },
+        { "click": "ConfirmDialog.OK" },
+        { "expect": "Settings.Graphics.Renderer", "text": "Vulkan" }
+      ]
+    },
+    {
+      "id": "settings-reset-renderer-windows",
+      "strict": true,
+      "requires": ["ftk_GPU"],
+      "systems": ["Windows"],
+      "window": { "w": 1000, "h": 700 },
+      "setup": [
+        { "open": "etc/SampleData/Counter.#.png" },
+        { "tool": "Settings", "expand": ["Graphics"] },
+        { "expect": "Settings.Graphics.Renderer", "text": "Vulkan" },
+        { "click": "Settings.Graphics.Renderer" },
+        { "key": "Up" },
+        { "key": "Return" },
+        { "expect": "Settings.Graphics.Renderer", "text": "OpenGL" },
+        { "click": "Settings.Reset" },
+        { "click": "ConfirmDialog.OK" },
+        { "expect": "Settings.Graphics.Renderer", "text": "Vulkan" }
+      ]
+    },
+    {
+      "id": "settings-reset-renderer-macos",
+      "strict": true,
+      "requires": ["ftk_GPU"],
+      "systems": ["Darwin"],
+      "window": { "w": 1000, "h": 700 },
+      "setup": [
+        { "open": "etc/SampleData/Counter.#.png" },
+        { "tool": "Settings", "expand": ["Graphics"] },
+        { "expect": "Settings.Graphics.Renderer", "text": "Metal" },
+        { "expect": "Settings.Graphics.Paced", "checked": true },
+        { "click": "Settings.Graphics.Renderer" },
+        { "key": "Up" },
+        { "key": "Return" },
+        { "expect": "Settings.Graphics.Renderer", "text": "OpenGL" },
+        { "click": "Settings.Graphics.Paced" },
+        { "expect": "Settings.Graphics.Paced", "checked": false },
+        { "click": "Settings.Reset" },
+        { "click": "ConfirmDialog.OK" },
+        { "expect": "Settings.Graphics.Renderer", "text": "Metal" },
+        { "expect": "Settings.Graphics.Paced", "checked": true }
+      ]
+    },
+    {
+      "id": "frame-guide-aspect",
+      "strict": true,
+      "window": { "w": 1000, "h": 700 },
+      "setup": [
+        { "open": "etc/SampleData/Counter.#.png" },
+        { "tool": "View", "expand": ["FrameGuide"] },
+        { "click": "View.FrameGuide.Enabled" },
+        { "expect": "View.FrameGuide.Enabled", "checked": true },
+        { "expect": "View.FrameGuide.Aspect", "text": "2.39:1" },
+        { "click": "View.FrameGuide.Aspect" },
+        { "text": "16:9" },
+        { "key": "Return" },
+        { "expect": "View.FrameGuide.Aspect", "text": "16:9" },
+        { "key": "Tab" },
+        { "click": "View.FrameGuide.Aspect" },
+        { "text": "16:0" },
+        { "key": "Return" },
+        { "expect": "View.FrameGuide.Aspect", "text": "16:9" },
+        { "key": "Tab" },
+        { "click": "View.FrameGuide.Aspect" },
+        { "text": "1.85" },
+        { "key": "Return" },
+        { "expect": "View.FrameGuide.Aspect", "text": "1.85:1" }
+      ]
+    },
+    {
+      "id": "frame-guide-menu",
+      "strict": true,
+      "window": { "w": 1000, "h": 700 },
+      "setup": [
+        { "open": "etc/SampleData/Counter.#.png" },
+        { "tool": "View" },
+        { "expect": "View.FrameGuide.Enabled", "checked": false },
+        { "expect": "View.SafeAreas.Enabled", "checked": false },
+        { "command": "View/FrameGuide", "args": { "value": true } },
+        { "command": "View/SafeAreas", "args": { "value": true } },
+        { "expect": "View.FrameGuide.Enabled", "checked": true },
+        { "expect": "View.SafeAreas.Enabled", "checked": true },
+        { "command": "View/SafeAreas", "args": { "value": false } },
+        { "expect": "View.SafeAreas.Enabled", "checked": false }
+      ]
+    },
+    {
       "id": "tooltip",
       "strict": true,
       "window": { "w": 1000, "h": 600, "splitter2": 0.55 },
@@ -242,6 +1141,7 @@
         { "command": "Help/Tour" },
         { "expect": "Tour.Prev", "enabled": false },
         { "expect": "Tour.Title", "contains": "Welcome to" },
+        { "expect": "Tour.Link", "text": "grizzlypeak3d.com/djv-studio" },
         { "click": "Tour.Next" },
         { "expect": "Tour.Prev", "enabled": true },
         { "expect": "Tour.Title", "text": "The view" },
@@ -337,6 +1237,27 @@
         { "expect": "Tour.Next", "text": "Done" },
         { "click": "Tour.Next" },
         { "expect": "Tour.Title", "visible": false }
+      ]
+    },
+    {
+      "id": "scopes",
+      "strict": true,
+      "window": { "w": 1000, "h": 600 },
+      "setup": [
+        { "open": "etc/SampleData/ColorPattern.png" },
+        { "tool": "Scopes" },
+        { "expect": "Scopes.View", "visible": true },
+        { "expect": "Scopes.Scope", "text": "Waveform" },
+        { "click": "Scopes.Scope" },
+        { "key": "Down" },
+        { "key": "Down" },
+        { "key": "Down" },
+        { "key": "Return" },
+        { "expect": "Scopes.Scope", "text": "Vectorscope" },
+        { "command": "View/ZoomIn" },
+        { "command": "View/ZoomIn" },
+        { "command": "View/ZoomIn" },
+        { "expect": "Scopes.Scope", "text": "Vectorscope" }
       ]
     }
   ]

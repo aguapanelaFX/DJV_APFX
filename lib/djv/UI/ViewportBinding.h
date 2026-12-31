@@ -6,12 +6,14 @@
 #include <djv/UI/Export.h>
 
 #include <tlRender/Timeline/DisplayOptions.h>
+#include <tlRender/Core/HDR.h>
 
 #include <ftk/Core/Image.h>
 #include <ftk/Core/Util.h>
 
 #include <functional>
 #include <memory>
+#include <optional>
 
 namespace tl
 {
@@ -26,6 +28,7 @@ namespace djv
     namespace models
     {
         class ColorModel;
+        struct DisplayColor;
         class FilesModel;
         class ViewportModel;
     }
@@ -35,7 +38,7 @@ namespace djv
         //! Keeps a viewport showing what the models say: the comparison,
         //! the color pipeline (the OCIO and LUT options, and the input
         //! color space resolved for each file), the image and display
-        //! options, the background, and the color buffer.
+        //! options, the background, the color buffer, and the HDR settings.
         //!
         //! The main viewport and the magnifier show the same picture, and
         //! this is what makes them agree: an option that reaches the
@@ -69,6 +72,18 @@ namespace djv
             //! color space resolved for its file, so a comparison of files
             //! in different color spaces shows each of them correctly.
             DJV_UI_API void setVideoFramesSize(size_t);
+
+            //! Give this viewport an OpenColorIO display and view of its own,
+            //! in place of the color model's; nothing follows the model. The
+            //! input still resolves per layer. For a second window on a
+            //! monitor that wants another display (see
+            //! models::DisplaysModel).
+            DJV_UI_API void setDisplayColor(const models::DisplayColor&);
+
+            //! Give this viewport whether the picture is HDR, in place of the
+            //! viewport model's, or nothing to follow the model: with a
+            //! display of its own, whether that display is PQ decides it.
+            DJV_UI_API void setHDRTransfer(const std::optional<tl::HDR_EOTF>&);
 
             DJV_UI_API const ftk::ImageOptions& getImageOptions() const;
             DJV_UI_API const tl::DisplayOptions& getDisplayOptions() const;

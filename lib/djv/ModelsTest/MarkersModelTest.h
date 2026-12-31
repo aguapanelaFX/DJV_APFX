@@ -23,6 +23,10 @@ namespace djv
         private:
             void _markers();
             void _serialize();
+            void _cuts();
+            void _move();
+            void _timeMap();
+            void _source();
         };
     }
 }

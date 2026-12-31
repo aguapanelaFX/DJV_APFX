@@ -18,6 +18,7 @@
 <li><a href="building.html">Building from source</a></li>
 <li><a href="main-window.html">Main window</a></li>
 <li><a href="files.html">Files</a></li>
+<li><a href="formats.html">File formats</a></li>
 <li><a href="view.html">View</a></li>
 <li><a href="playback.html">Playback and frame control</a></li>
 <li><a href="timeline.html">Timeline</a></li>
@@ -30,21 +31,42 @@
 <li><a href="settings.html">Settings</a></li>
 <li><a href="automation.html">Automation</a></li>
 <li><a href="command-line.html">Command line</a></li>
+<li><a href="actions.html">Actions reference</a></li>
 <li><a href="python.html">Python</a></li>
 <li><a class="current" href="troubleshooting.html">Troubleshooting</a></li>
 </ul>
 </nav>
 <main>
 <h1>Troubleshooting</h1>
+<div class="toc">
+<ul>
+<li><a href="#smart-app-control-and-djv-380">Smart App Control and DJV 3.8.0</a></li>
+<li><a href="#open-with-on-windows">"Open with" on Windows</a></li>
+</ul>
+</div>
 <p>If something isn't working, the log is the first place to look. <strong>Tools &gt; System Log</strong> shows it and has a <strong>Copy</strong> button; the file itself is in the application support directory, and <strong>Help &gt; System Information</strong> shows the path.</p>
 <p>If DJV fails to start, run it from the command line to see startup errors:</p>
 <pre><code>djv -log</code></pre>
 <p>If the application is misbehaving, try resetting the settings:</p>
 <ul><li>Delete the settings file in the application support directory; <strong>Help &gt; System Information</strong> shows the path</li><li>Or pass the <strong>-resetSettings</strong> flag on the command line</li></ul>
+<p>If the window is blank or drawn wrongly after choosing another <strong>Renderer</strong> in the <strong>Graphics</strong> section of the <strong>Settings</strong> tool, start DJV with OpenGL and change the setting back:</p>
+<pre><code>djv -renderer OpenGL</code></pre>
+<p>The log and <strong>Help &gt; System Information</strong> show the renderer, graphics device, and driver in use.</p>
+<p>If playback stutters, try turning <strong>Paced playback</strong> off, or on, in the <strong>Graphics</strong> section of the <strong>Settings</strong> tool. The environment variable <code>FTK_DISPLAY_PACED</code>, <code>0</code> or <code>1</code>, overrides the setting:</p>
+<pre><code>FTK_DISPLAY_PACED=0 djv</code></pre>
+<p>On Linux under X11, the NVIDIA driver times every window's drawing to one display, the primary one unless told otherwise. With <strong>Paced playback</strong> on:</p>
+<ul><li>One window plays evenly on a display with the same refresh rate as that display.</li><li>One window on a display with another refresh rate drops or repeats a frame at intervals: every 17 seconds or so with 59.94 Hz beside 60 Hz. The driver's <code>__GL_SYNC_DISPLAY_DEVICE</code> environment variable names the display to use, as <code>xrandr</code> lists it:</li></ul>
+<p><code></code><code> __GL_SYNC_DISPLAY_DEVICE=DP-2 djv </code><code></code></p>
+<ul><li>With the secondary window open, playback can be uneven in either window, whatever the displays' refresh rates.</li></ul>
+<p>On older Macs with AMD graphics, such as the 2013 Mac Pro, playback with Metal can flash or hitch; choosing <strong>OpenGL</strong> for the <strong>Renderer</strong> in the <strong>Graphics</strong> section of the <strong>Settings</strong> tool may play more smoothly. The renderer takes effect the next time DJV is started.</p>
+<p>If an image is shown without color management while OCIO is on, the file may declare a color space that the configuration does not have. The <strong>Color</strong> tool shows the declared name followed by "(not in the configuration)". Choose the <strong>Input</strong> color space in the <strong>Color</strong> tool, or assign one to the file's extension.</p>
+<h2 id="smart-app-control-and-djv-380">Smart App Control and DJV 3.8.0</h2>
+<p>With Smart App Control on, installing or uninstalling DJV 3.8.0 can show messages that <code>UserInfo.dll</code>, <code>System.dll</code> or <code>InstallOptions.dll</code> were blocked; DJV still installs and runs. Uninstalling can leave DJV in the list of installed apps, with an uninstaller that fails. To remove the entry, run this in PowerShell as an administrator:</p>
+<pre><code>Remove-Item -Recurse -Force -ErrorAction SilentlyContinue 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\DJV 3.8.0', 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\DJV 3.8.0'</code></pre>
 <h2 id="open-with-on-windows">"Open with" on Windows</h2>
-<p>If choosing DJV in the <strong>Open with</strong> dialog brings the dialog straight back instead of opening the file, the entry Windows keeps for DJV is naming a version that has been removed. Windows writes that entry itself the first time a file is opened with DJV and never revisits it, so it outlives the install it was written for. Clearing it lets the entry the installer writes take over:</p>
+<p>If choosing DJV in the <strong>Open with</strong> dialog brings the dialog straight back instead of opening the file, Windows may have an entry for a version of DJV that has been removed. Starting DJV once from the Start menu usually fixes it. If not, clear the entry:</p>
 <pre><code>powershell -NoProfile -Command "Remove-Item -Recurse -Force 'HKCU:\Software\Classes\Applications\djv.exe'"</code></pre>
-<p>Then choose DJV from <strong>Open with</strong> again. DJV 3.7.0 and later puts these entries right itself each time it starts, including the ones <strong>Always use this app</strong> leaves, so starting DJV once from the Start menu is usually enough. The command is for when it is not.</p>
+<p>Then choose DJV from <strong>Open with</strong> again.</p>
 </main>
 </body>
 </html>

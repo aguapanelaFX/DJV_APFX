@@ -3,6 +3,8 @@
 
 #include <djv/App/FrameActions.h>
 
+#include <djv/UI/Tooltips.h>
+
 #include <djv/App/App.h>
 #include <djv/App/MainWindow.h>
 
@@ -28,7 +30,7 @@ namespace djv
             auto appWeak = std::weak_ptr<App>(app);
             _addCommand(
                 "Start",
-                "Go to the start frame.",
+                ui::tooltip("Frame/Start"),
                 [appWeak](const nlohmann::json&)
                 {
                     if (auto app = appWeak.lock())
@@ -42,7 +44,7 @@ namespace djv
 
             _addCommand(
                 "End",
-                "Go to the end frame.",
+                ui::tooltip("Frame/End"),
                 [appWeak](const nlohmann::json&)
                 {
                     if (auto app = appWeak.lock())
@@ -56,7 +58,7 @@ namespace djv
 
             _addCommand(
                 "Prev",
-                "Go to the previous frame.",
+                ui::tooltip("Frame/Prev"),
                 [appWeak](const nlohmann::json&)
                 {
                     if (auto app = appWeak.lock())
@@ -70,7 +72,7 @@ namespace djv
 
             _addCommand(
                 "PrevX10",
-                "Go to the previous frame X10.",
+                ui::tooltip("Frame/PrevX10"),
                 [appWeak](const nlohmann::json&)
                 {
                     if (auto app = appWeak.lock())
@@ -84,7 +86,7 @@ namespace djv
 
             _addCommand(
                 "PrevX100",
-                "Go to the previous frame X100.",
+                ui::tooltip("Frame/PrevX100"),
                 [appWeak](const nlohmann::json&)
                 {
                     if (auto app = appWeak.lock())
@@ -98,7 +100,7 @@ namespace djv
 
             _addCommand(
                 "Next",
-                "Go to the next frame.",
+                ui::tooltip("Frame/Next"),
                 [appWeak](const nlohmann::json&)
                 {
                     if (auto app = appWeak.lock())
@@ -112,7 +114,7 @@ namespace djv
 
             _addCommand(
                 "NextX10",
-                "Go to the next frame X10.",
+                ui::tooltip("Frame/NextX10"),
                 [appWeak](const nlohmann::json&)
                 {
                     if (auto app = appWeak.lock())
@@ -126,7 +128,7 @@ namespace djv
 
             _addCommand(
                 "NextX100",
-                "Go to the next frame X100.",
+                ui::tooltip("Frame/NextX100"),
                 [appWeak](const nlohmann::json&)
                 {
                     if (auto app = appWeak.lock())
@@ -141,7 +143,7 @@ namespace djv
             auto mainWindowWeak = std::weak_ptr<MainWindow>(mainWindow);
             _addCommand(
                 "FocusCurrent",
-                "Set the keyboard focus to the current frame editor.",
+                ui::tooltip("Frame/FocusCurrent"),
                 [mainWindowWeak](const nlohmann::json&)
                 {
                     if (auto mainWindow = mainWindowWeak.lock())
@@ -184,15 +186,15 @@ namespace djv
                 _command("FocusCurrent"));
 
             // Register the shortcuts.
-            _addShortcut("Start", "Start", ftk::Key::Home);
-            _addShortcut("End", "End", ftk::Key::End);
-            _addShortcut("Prev", "Previous", ftk::Key::Left);
-            _addShortcut("PrevX10", "Previous X10", ftk::KeyShortcut(ftk::Key::Left, static_cast<int>(ftk::KeyModifier::Shift)));
-            _addShortcut("PrevX100", "Previous X100", ftk::KeyShortcut(ftk::Key::Left, static_cast<int>(ftk::KeyModifier::Control)));
-            _addShortcut("Next", "Next", ftk::Key::Right);
-            _addShortcut("NextX10", "Next X10", ftk::KeyShortcut(ftk::Key::Right, static_cast<int>(ftk::KeyModifier::Shift)));
-            _addShortcut("NextX100", "Next X100", ftk::KeyShortcut(ftk::Key::Right, static_cast<int>(ftk::KeyModifier::Control)));
-            _addShortcut("FocusCurrent", "Focus Current", ftk::KeyShortcut(ftk::Key::F, static_cast<int>(ftk::KeyModifier::Control)));
+            _addShortcut("Start", "Start");
+            _addShortcut("End", "End");
+            _addShortcut("Prev", "Previous");
+            _addShortcut("PrevX10", "Previous X10");
+            _addShortcut("PrevX100", "Previous X100");
+            _addShortcut("Next", "Next");
+            _addShortcut("NextX10", "Next X10");
+            _addShortcut("NextX100", "Next X100");
+            _addShortcut("FocusCurrent", "Focus Current");
 
             _shortcutsUpdate(app->getSettingsModel()->getShortcuts());
 

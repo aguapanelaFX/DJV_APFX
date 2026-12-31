@@ -22,6 +22,10 @@ namespace djv
         private:
             void _resolve();
             void _labels();
+            void _lut();
+            void _fitToConfig();
+            void _ocioIndexes();
+            void _defaults();
         };
     }
 }

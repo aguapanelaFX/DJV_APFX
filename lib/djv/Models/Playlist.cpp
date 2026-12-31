@@ -3,6 +3,7 @@
 
 #include <djv/Models/Playlist.h>
 
+#include <tlRender/Timeline/OTIOCompat.h>
 #include <tlRender/Timeline/Util.h>
 
 #include <ftk/Core/Format.h>
@@ -486,7 +487,7 @@ namespace djv
                 ftk::toFileSystem(fileName).parent_path());
             auto timeline = playlistToOTIO(playlist, directory, defaultRate);
             OTIO_NS::ErrorStatus errorStatus;
-            if (!timeline->to_json_file(fileName, &errorStatus))
+            if (!tl::toOTIOJSONFile(timeline.value, fileName, &errorStatus))
             {
                 throw std::runtime_error(ftk::Format("Cannot save {0}: {1}").
                     arg(fileName).
@@ -514,6 +515,26 @@ namespace djv
             {
                 filesModel->setA(offset + playlist.aIndex);
             }
+        }
+
+        bool isPlaylist(const std::string& fileName)
+        {
+            if (".otio" != ftk::toLower(ftk::fromFileSystem(
+                ftk::toFileSystem(fileName).extension())))
+            {
+                return false;
+            }
+            OTIO_NS::ErrorStatus errorStatus;
+            OTIO_NS::SerializableObject::Retainer<OTIO_NS::Timeline> timeline(
+                dynamic_cast<OTIO_NS::Timeline*>(OTIO_NS::Timeline::from_json_file(
+                    fileName, &errorStatus)));
+            if (!timeline || OTIO_NS::is_error(errorStatus))
+            {
+                return false;
+            }
+            const auto djvT = getMeta(
+                timeline->metadata(), "djv", OTIO_NS::AnyDictionary());
+            return getMeta(djvT, "playlist", int64_t(0)) > 0;
         }
 
         Playlist playlistOpen(

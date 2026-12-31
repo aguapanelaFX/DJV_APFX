@@ -3,6 +3,9 @@
 
 #include <djv/UI/ExportWidgets.h>
 
+#include <djv/UI/Tooltips.h>
+
+#include <djv/Models/MarkersModel.h>
 #include <djv/Models/TimeUnitsModel.h>
 
 #include <tlRender/Timeline/Player.h>
@@ -97,21 +100,13 @@ namespace djv
 
             std::string getFileNameTooltip(models::ExportFileType fileType)
             {
-                std::string out = "The output file name.";
                 switch (fileType)
                 {
-                case models::ExportFileType::Image:
-                    out +=
-                        "\nFrame numbers are specified with # characters (e.g., render.####.tif).\n"
-                        "Digits are part of the name (e.g., shot_v001.jpg).";
-                    break;
-                case models::ExportFileType::Seq:
-                    out +=
-                        "\nFrame numbers are specified with # characters (e.g., render.####.tif).";
-                    break;
+                case models::ExportFileType::Image: return tooltip("Export/ImageFileName");
+                case models::ExportFileType::Seq: return tooltip("Export/SequenceFileName");
                 default: break;
                 }
-                return out;
+                return tooltip("Export/MovieFileName");
             }
         }
 
@@ -202,7 +197,9 @@ namespace djv
                 const OTIO_NS::TimeRange& range,
                 const std::shared_ptr<models::TimeUnitsModel>& timeUnitsModel)
             {
-                return ftk::Format("{0} - {1} ({2} frames @ {3})").
+                // Two lines, the span and then how much of it there is: on
+                // one line, it was the widest thing in the Export tool.
+                return ftk::Format("{0} - {1}\n{2} frames @ {3}").
                     arg(timeUnitsModel->getLabel(range.start_time())).
                     arg(timeUnitsModel->getLabel(range.end_time_inclusive())).
                     arg(static_cast<int64_t>(range.duration().value())).
@@ -238,6 +235,38 @@ namespace djv
             }
             }
             return out;
+        }
+
+        std::vector<int64_t> getMarkerFrameNumbers(
+            const std::vector<OTIO_NS::RationalTime>& frames,
+            const tl::MediaTimeMap& map)
+        {
+            std::vector<int64_t> out;
+            for (const auto& frame : frames)
+            {
+                out.push_back(static_cast<int64_t>(map.toMedia(frame).value()));
+            }
+            return out;
+        }
+
+        bool getExportExists(
+            const models::ExportSettings& options,
+            const std::vector<int64_t>& frameNumbers)
+        {
+            for (const int64_t frame : frameNumbers)
+            {
+                const std::string fileName = getExportFileName(
+                    options,
+                    models::ExportFileType::Seq,
+                    frame);
+                if (!fileName.empty() &&
+                    std::filesystem::exists(ftk::toFileSystem(
+                        ftk::Path(options.dir, fileName).get())))
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         IExportWidget::~IExportWidget()
@@ -287,11 +316,14 @@ namespace djv
 
             p.exportButton = ftk::PushButton::create(context, "Export Image");
             ftk::setScreenshotTag(p.exportButton, "Export.ImageExport");
+            p.exportButton->setTooltip(
+                tooltip("Export/ImageExport"));
 
             p.layout = ftk::VerticalLayout::create(context);
 
             _setWidget(p.layout);
-            p.layout->setMarginRole(ftk::SizeRole::Margin);
+            // No margin: the rows go on from the export widget's own, as
+            // one form.
             p.layout->setSpacingRole(ftk::SizeRole::SpacingSmall);
             auto formLayout = ftk::FormLayout::create(context, p.layout);
             formLayout->setSpacingRole(ftk::SizeRole::SpacingSmall);
@@ -301,6 +333,16 @@ namespace djv
             formLayout->addRow("Output:", p.fileLabel);
             p.layout->addSpacer(ftk::SizeRole::Spacing);
             p.exportButton->setParent(p.layout);
+            // The menu's still is set up here: nothing else says where it
+            // goes or in what format.
+            auto stillLabel = ftk::Label::create(
+                context,
+                "File > Export Still uses this directory and extension.",
+                p.layout);
+            stillLabel->setWrap(36);
+            stillLabel->setWrapToFit(true);
+            stillLabel->setTextRole(ftk::ColorRole::TextDisabled);
+            ftk::setScreenshotTag(stillLabel, "Export.StillNote");
 
             p.settingsObserver = ftk::Observer<models::ExportSettings>::create(
                 p.settings->observeExport(),
@@ -435,8 +477,11 @@ namespace djv
             std::shared_ptr<models::TimeUnitsModel> timeUnitsModel;
             std::vector<std::string> exts;
 
+            std::weak_ptr<models::MarkersModel> markersModel;
+
             std::shared_ptr<ftk::LineEdit> fileNameEdit;
             std::shared_ptr<ftk::ComboBox> extComboBox;
+            std::shared_ptr<ftk::ComboBox> framesComboBox;
             std::shared_ptr<ftk::Label> fileLabel;
             std::shared_ptr<ftk::Label> rangeLabel;
             std::shared_ptr<ftk::PushButton> exportButton;
@@ -445,6 +490,7 @@ namespace djv
             std::shared_ptr<ftk::Observer<models::ExportSettings> > settingsObserver;
             std::shared_ptr<ftk::Observer<OTIO_NS::TimeRange> > inOutRangeObserver;
             std::shared_ptr<ftk::Observer<tl::TimeUnits> > timeUnitsObserver;
+            std::shared_ptr<ftk::ListObserver<models::ReviewMarker> > markersObserver;
         };
 
         void SeqExportWidget::_init(
@@ -468,6 +514,12 @@ namespace djv
             p.extComboBox = ftk::ComboBox::create(context, p.exts);
             p.extComboBox->setHStretch(ftk::Stretch::Expanding);
             ftk::setScreenshotTag(p.extComboBox, "Export.SeqExt");
+            p.framesComboBox = ftk::ComboBox::create(
+                context,
+                models::getExportSeqFramesLabels());
+            p.framesComboBox->setHStretch(ftk::Stretch::Expanding);
+            p.framesComboBox->setTooltip(tooltip("Export/SequenceFrames"));
+            ftk::setScreenshotTag(p.framesComboBox, "Export.SeqFrames");
 
             p.fileLabel = ftk::Label::create(context);
             // A long name, or the two a sequence shows, would otherwise widen
@@ -478,16 +530,20 @@ namespace djv
 
             p.exportButton = ftk::PushButton::create(context, "Export Sequence");
             ftk::setScreenshotTag(p.exportButton, "Export.SeqExport");
+            p.exportButton->setTooltip(
+                tooltip("Export/SequenceExport"));
 
             p.layout = ftk::VerticalLayout::create(context);
 
             _setWidget(p.layout);
-            p.layout->setMarginRole(ftk::SizeRole::Margin);
+            // No margin: the rows go on from the export widget's own, as
+            // one form.
             p.layout->setSpacingRole(ftk::SizeRole::SpacingSmall);
             auto formLayout = ftk::FormLayout::create(context, p.layout);
             formLayout->setSpacingRole(ftk::SizeRole::SpacingSmall);
             formLayout->addRow("File name:", p.fileNameEdit);
             formLayout->addRow("Extension:", p.extComboBox);
+            formLayout->addRow("Frames:", p.framesComboBox);
             ftk::setScreenshotTag(p.fileLabel, "Export.SeqFile");
             formLayout->addRow("Output:", p.fileLabel);
             ftk::setScreenshotTag(p.rangeLabel, "Export.SeqRange");
@@ -512,6 +568,7 @@ namespace djv
                     }
                     const auto j = std::find(p.exts.begin(), p.exts.end(), value.seqExt);
                     p.extComboBox->setCurrentIndex(j != p.exts.end() ? (j - p.exts.begin()) : -1);
+                    p.framesComboBox->setCurrentIndex(static_cast<int>(value.seqFrames));
                     _infoUpdate();
                 });
 
@@ -520,6 +577,15 @@ namespace djv
                 [this](tl::TimeUnits)
                 {
                     _infoUpdate();
+                });
+
+            p.framesComboBox->setIndexCallback(
+                [this](int value)
+                {
+                    FTK_P();
+                    auto options = p.settings->getExport();
+                    options.seqFrames = static_cast<models::ExportSeqFrames>(value);
+                    p.settings->setExport(options);
                 });
 
             p.fileNameEdit->setCallback(
@@ -594,6 +660,26 @@ namespace djv
                 }
         }
 
+        void SeqExportWidget::setMarkersModel(const std::shared_ptr<models::MarkersModel>& value)
+        {
+            FTK_P();
+            p.markersModel = value;
+            p.markersObserver.reset();
+            if (value)
+            {
+                p.markersObserver = ftk::ListObserver<models::ReviewMarker>::create(
+                    value->observeMarkers(),
+                    [this](const std::vector<models::ReviewMarker>&)
+                    {
+                        _infoUpdate();
+                    });
+            }
+            else
+            {
+                _infoUpdate();
+            }
+        }
+
         void SeqExportWidget::setExportCallback(const std::function<void(void)>& value)
         {
             _p->exportButton->setClickedCallback(value);
@@ -615,22 +701,60 @@ namespace djv
                 p.exts);
             std::string fileText = error.empty() ? "-" : error;
             std::string rangeText = "-";
+            // The markers' frames in place of every frame: the first file
+            // and the last are theirs, and how many there are is said where
+            // the frame count is.
+            const bool markers = models::ExportSeqFrames::Markers == options.seqFrames;
+            bool frames = true;
             if (p.player)
             {
                 const OTIO_NS::TimeRange range = p.player->getInOutRange();
-                if (error.empty())
-                {
-                    fileText = ftk::Format("{0} - {1}").
-                        arg(getExportFileName(
-                            options,
-                            models::ExportFileType::Seq,
-                            static_cast<int64_t>(range.start_time().value()))).
-                        arg(getExportFileName(
-                            options,
-                            models::ExportFileType::Seq,
-                            static_cast<int64_t>(range.end_time_inclusive().value())));
-                }
+                int64_t first = static_cast<int64_t>(range.start_time().value());
+                int64_t last = static_cast<int64_t>(range.end_time_inclusive().value());
                 rangeText = getRangeText(range, p.timeUnitsModel);
+                if (markers)
+                {
+                    // Named with the frames' own numbers, and the range
+                    // said in their times, as the time counter says it.
+                    std::vector<int64_t> markerFrames;
+                    tl::MediaTimeMap map;
+                    if (auto markersModel = p.markersModel.lock())
+                    {
+                        map = markersModel->getTimeMap();
+                        markerFrames = getMarkerFrameNumbers(
+                            models::getMarkerFrames(markersModel->getMarkers(), range),
+                            map);
+                    }
+                    frames = !markerFrames.empty();
+                    if (frames)
+                    {
+                        first = markerFrames.front();
+                        last = markerFrames.back();
+                    }
+                    const OTIO_NS::TimeRange shown =
+                        p.timeUnitsModel->isStartAtZero() ? range : map.toMedia(range);
+                    rangeText = ftk::Format("{0} - {1}\n{2}").
+                        arg(p.timeUnitsModel->getLabel(shown.start_time())).
+                        arg(p.timeUnitsModel->getLabel(shown.end_time_inclusive())).
+                        arg(!frames ? "No markers" :
+                            1 == markerFrames.size() ? "1 marker" :
+                            ftk::Format("{0} markers").arg(markerFrames.size()).str());
+                }
+                if (error.empty() && !frames)
+                {
+                    fileText = "-";
+                }
+                else if (error.empty())
+                {
+                    // The first file and the last, a line each, so that
+                    // each is elided on its own if the tool is narrow.
+                    fileText = getExportFileName(options, models::ExportFileType::Seq, first);
+                    if (last != first)
+                    {
+                        fileText += "\n" +
+                            getExportFileName(options, models::ExportFileType::Seq, last);
+                    }
+                }
             }
             p.fileLabel->setText(fileText);
             p.fileLabel->setTooltip(fileText);
@@ -638,7 +762,9 @@ namespace djv
                 ftk::ColorRole::Text :
                 ftk::ColorRole::Red);
             p.rangeLabel->setText(rangeText);
-            p.exportButton->setEnabled(p.player && error.empty());
+            // The button says which of the two it is about to do.
+            p.exportButton->setText(markers ? "Export Marker Frames" : "Export Sequence");
+            p.exportButton->setEnabled(p.player && error.empty() && frames);
         }
 
         struct MovieExportWidget::Private
@@ -662,6 +788,9 @@ namespace djv
             std::shared_ptr<ftk::FormLayout> formLayout;
             std::shared_ptr<ftk::VerticalLayout> layout;
 
+#if defined(TLRENDER_FFMPEG_PLUGIN)
+            std::shared_ptr<ftk::Observer<tl::ffmpeg_cmd::Options> > cmdObserver;
+#endif // TLRENDER_FFMPEG_PLUGIN
             std::shared_ptr<ftk::Observer<models::ExportSettings> > settingsObserver;
             std::shared_ptr<ftk::Observer<OTIO_NS::TimeRange> > inOutRangeObserver;
             std::shared_ptr<ftk::Observer<tl::TimeUnits> > timeUnitsObserver;
@@ -702,30 +831,16 @@ namespace djv
             p.extComboBox = ftk::ComboBox::create(context, p.presetExts);
             p.extComboBox->setHStretch(ftk::Stretch::Expanding);
             p.extComboBox->setTooltip(
-                "The file type to write. Only the ones the preset is "
-                "written to are listed.");
+                tooltip("Export/MovieFileType"));
             ftk::setScreenshotTag(p.extComboBox, "Export.MovieExt");
             p.audioCodecComboBox = ftk::ComboBox::create(context, p.audioCodecs);
             p.audioCodecComboBox->setHStretch(ftk::Stretch::Expanding);
             ftk::setScreenshotTag(p.audioCodecComboBox, "Export.MovieAudioCodec");
-#if defined(TLRENDER_FFMPEG_PLUGIN)
-            // The presets are the whole surface, so choosing an output does
-            // not mean picking through every encoder FFmpeg has; what they
-            // cannot express is what tlbake is for. Only the ones this build
-            // can write: a minimal FFmpeg has no ProRes encoder, nor does a
-            // build that leaves it out, and offering one would only fail
-            // when the export starts.
-            for (const auto& preset : ffmpegPlugin->getWritePresets())
-            {
-                p.presets.push_back(preset.name);
-            }
-#endif // TLRENDER_FFMPEG_PLUGIN
-            p.presetComboBox = ftk::ComboBox::create(context, p.presets);
+            // Filled from the presets that can be written (_presetsUpdate()).
+            p.presetComboBox = ftk::ComboBox::create(context);
             p.presetComboBox->setHStretch(ftk::Stretch::Expanding);
             p.presetComboBox->setTooltip(
-                "What to export. The command line presets use the FFmpeg "
-                "application, with its encoders, and write video only: the "
-                "movie they write has no audio, whatever the file had.");
+                tooltip("Export/MoviePreset"));
             ftk::setScreenshotTag(p.presetComboBox, "Export.MoviePreset");
 
             p.audioNoteLabel = ftk::Label::create(context);
@@ -744,11 +859,14 @@ namespace djv
 
             p.exportButton = ftk::PushButton::create(context, "Export Movie");
             ftk::setScreenshotTag(p.exportButton, "Export.MovieExport");
+            p.exportButton->setTooltip(
+                tooltip("Export/MovieExport"));
 
             p.layout = ftk::VerticalLayout::create(context);
 
             _setWidget(p.layout);
-            p.layout->setMarginRole(ftk::SizeRole::Margin);
+            // No margin: the rows go on from the export widget's own, as
+            // one form.
             p.layout->setSpacingRole(ftk::SizeRole::SpacingSmall);
             p.formLayout = ftk::FormLayout::create(context, p.layout);
             auto formLayout = p.formLayout;
@@ -771,6 +889,32 @@ namespace djv
             formLayout->addRow("Range:", p.rangeLabel);
             p.layout->addSpacer(ftk::SizeRole::Spacing);
             p.exportButton->setParent(p.layout);
+            // The frame cache is not the whole of the memory: an encoder
+            // holds frames of its own, gigabytes for a long GOP codec at 4K,
+            // which a cache set for playback does not leave room for (DJV
+            // #947).
+            auto memoryLabel = ftk::Label::create(
+                context,
+                "Exports use additional memory, up to a few GB.",
+                p.layout);
+            memoryLabel->setWrap(36);
+            memoryLabel->setWrapToFit(true);
+            memoryLabel->setTextRole(ftk::ColorRole::TextDisabled);
+            ftk::setScreenshotTag(memoryLabel, "Export.MovieMemoryNote");
+
+            // The command line presets follow the ffmpeg application the
+            // settings name. Before the export settings, which are checked
+            // against the presets.
+#if defined(TLRENDER_FFMPEG_PLUGIN)
+            p.cmdObserver = ftk::Observer<tl::ffmpeg_cmd::Options>::create(
+                p.settings->observeFFmpegCmd(),
+                [this](const tl::ffmpeg_cmd::Options&)
+                {
+                    _presetsUpdate();
+                });
+#else // TLRENDER_FFMPEG_PLUGIN
+            _presetsUpdate();
+#endif // TLRENDER_FFMPEG_PLUGIN
 
             p.settingsObserver = ftk::Observer<models::ExportSettings>::create(
                 p.settings->observeExport(),
@@ -947,6 +1091,43 @@ namespace djv
             }
         }
 
+        void MovieExportWidget::_presetsUpdate()
+        {
+            FTK_P();
+            // The presets are the whole surface, so choosing an output does
+            // not mean picking through every encoder FFmpeg has; what they
+            // cannot express is what tlbake is for. Only the ones that can be
+            // written: a minimal FFmpeg has no ProRes encoder, nor does a
+            // build that leaves it out, an ffmpeg application may have no
+            // H.264 encoder or not be there at all, and offering one would
+            // only fail when the export starts.
+            p.presets.clear();
+#if defined(TLRENDER_FFMPEG_PLUGIN)
+            if (auto context = getContext())
+            {
+                auto ffmpegPlugin = context->getSystem<tl::WriteSystem>()->
+                    getPlugin<tl::ffmpeg::WritePlugin>();
+                for (const auto& preset : ffmpegPlugin->getWritePresets(p.settings->getIOOptions()))
+                {
+                    p.presets.push_back(preset.name);
+                }
+            }
+#endif // TLRENDER_FFMPEG_PLUGIN
+            p.presetComboBox->setItems(p.presets);
+            auto options = p.settings->getExport();
+            const auto i = std::find(p.presets.begin(), p.presets.end(), options.moviePreset);
+            if (i == p.presets.end() && !p.presets.empty())
+            {
+                // The settings observer shows it.
+                options.moviePreset = p.presets.front();
+                p.settings->setExport(options);
+            }
+            else
+            {
+                p.presetComboBox->setCurrentIndex(i != p.presets.end() ? (i - p.presets.begin()) : -1);
+            }
+        }
+
         void MovieExportWidget::_audioUpdate()
         {
             FTK_P();
@@ -977,16 +1158,12 @@ namespace djv
             // audio reads the same way (DJV #885).
             p.audioCodecComboBox->setTooltip(
                 presetSilent ?
-                "This preset's format has no audio; what is exported is "
-                "the picture only." :
+                tooltip("Export/AudioCodecSilent") :
                 presetCmd ?
-                "The command line presets write video only; the exported "
-                "movie has no audio. The presets above them, which use the "
-                "encoders built in, write the audio with it." :
+                tooltip("Export/AudioCodecCommandLine") :
                 (hasAudio ?
-                    "How to encode the audio; \"Auto\" leaves it to the "
-                    "format." :
-                    "The file being exported has no audio."));
+                    tooltip("Export/AudioCodec") :
+                    tooltip("Export/AudioCodecNoAudio")));
 
             // Said in the tool rather than only in the tooltip of the
             // control that is greyed out: audio that the file has and the

@@ -3,25 +3,33 @@
 
 #include <djv/App/AppPrivate.h>
 #include <djv/App/ShellAssociations.h>
+
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif // __APPLE__
 #include <djv/UI/SysInfoDialog.h>
 #include <djv/UI/Viewport.h>
 #include <djv/Models/Version.h>
 
 #include <djv/App/AudioTool.h>
 #include <djv/App/Benchmark.h>
+#include <djv/App/RandomInput.h>
 #include <djv/App/Capture.h>
 #include <djv/App/ColorPickerTool.h>
 #include <djv/App/ColorTool.h>
 #include <djv/App/TagsModel.h>
 #include <djv/App/TagsTool.h>
+#include <djv/App/DisplaysTool.h>
 #include <djv/App/DiagTool.h>
 #include <djv/App/ExportTool.h>
 #include <djv/App/FilesTool.h>
 #include <djv/App/InfoTool.h>
 #include <djv/App/MagnifyTool.h>
+#include <djv/App/IActions.h>
 #include <djv/App/MainWindow.h>
 #include <djv/App/MessagesTool.h>
 #include <djv/App/ReviewTool.h>
+#include <djv/App/ScopesTool.h>
 #include <djv/App/SecondaryWindow.h>
 #include <djv/App/SettingsTool.h>
 #include <djv/App/SysLogTool.h>
@@ -40,6 +48,7 @@
 #include <djv/Models/Review.h>
 #include <djv/Models/TimeUnitsModel.h>
 #include <djv/Models/CommandsModel.h>
+#include <djv/Models/Shortcuts.h>
 #include <djv/Models/ToolsModel.h>
 #include <djv/Models/ViewportModel.h>
 
@@ -56,6 +65,7 @@
 
 #include <ftk/GL/Window.h>
 #include <ftk/UI/DialogSystem.h>
+#include <ftk/UI/Menu.h>
 #include <ftk/UI/Settings.h>
 #include <ftk/UI/SysLogModel.h>
 #include <ftk/Core/CmdLine.h>
@@ -70,8 +80,12 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <iomanip>
+#include <map>
+
+#include <nlohmann/json.hpp>
 #include <optional>
 
 #if defined(__GLIBC__)
@@ -82,6 +96,118 @@ namespace djv
 {
     namespace app
     {
+        namespace
+        {
+            // The menus, the actions and the commands, for the documentation's
+            // reference (-actionsJSON): taken from the application as it runs,
+            // so the reference cannot drift from it. The shortcuts are the
+            // defaults, written the same on every platform.
+            nlohmann::json getActionsJSON(
+                const std::shared_ptr<MainWindow>& mainWindow,
+                const std::shared_ptr<models::CommandsModel>& commandsModel)
+            {
+                nlohmann::json out;
+                std::map<std::shared_ptr<ftk::Action>, std::string> commandOf;
+                nlohmann::json actions = nlohmann::json::array();
+                for (const auto& group : mainWindow->getActionGroups())
+                {
+                    for (const auto& i : group->getActions())
+                    {
+                        const std::string name = group->getName() + "/" + i.first;
+                        commandOf[i.second] = name;
+                        nlohmann::json action;
+                        action["name"] = name;
+                        action["text"] = i.second->getText();
+                        // Without the shortcut the tooltip ends with, which is
+                        // the platform's and has its own field below, or a
+                        // note on why the item is not available in this run.
+                        std::string tooltip = i.second->getTooltip();
+                        for (const auto& suffix : { "\n\nNot available:", "\n\nShortcut:" })
+                        {
+                            const size_t pos = tooltip.find(suffix);
+                            if (pos != std::string::npos)
+                            {
+                                tooltip.erase(pos);
+                            }
+                        }
+                        action["tooltip"] = tooltip;
+                        const auto arguments = group->getArguments().find(i.first);
+                        if (arguments != group->getArguments().end())
+                        {
+                            action["arguments"] = arguments->second;
+                        }
+                        action["checkable"] = i.second->isCheckable();
+                        std::vector<std::string> shortcuts = models::getDefaultShortcutLabels(name);
+                        if (shortcuts.empty())
+                        {
+                            // The tools' keys, which come from the tools model
+                            // and have no command modifier.
+                            for (const auto& shortcut : i.second->getShortcuts())
+                            {
+                                const std::string label = ftk::getShortcutLabel(
+                                    shortcut.key,
+                                    shortcut.modifiers);
+                                if (!label.empty())
+                                {
+                                    shortcuts.push_back(label);
+                                }
+                            }
+                        }
+                        action["shortcuts"] = shortcuts;
+                        actions.push_back(action);
+                    }
+                }
+                out["actions"] = actions;
+
+                // A menu's actions, then its sub menus: what is not one of the
+                // groups' actions -- the recent files, a configuration's views
+                // -- depends on the run and is left out.
+                std::function<nlohmann::json(const std::shared_ptr<ftk::Menu>&)> getItems;
+                getItems = [&commandOf, &getItems](const std::shared_ptr<ftk::Menu>& menu)
+                {
+                    nlohmann::json items = nlohmann::json::array();
+                    for (const auto& action : menu->getActions())
+                    {
+                        const auto i = commandOf.find(action);
+                        if (i != commandOf.end())
+                        {
+                            items.push_back({ { "action", i->second } });
+                        }
+                    }
+                    for (const auto& subMenu : menu->getSubMenus())
+                    {
+                        items.push_back(
+                            {
+                                { "menu", menu->getSubMenuText(subMenu) },
+                                { "items", getItems(subMenu) }
+                            });
+                    }
+                    return items;
+                };
+                nlohmann::json menus = nlohmann::json::array();
+                for (const auto& i : mainWindow->getMenus())
+                {
+                    if (i.second)
+                    {
+                        menus.push_back(
+                            {
+                                { "menu", i.first },
+                                { "items", getItems(i.second) }
+                            });
+                    }
+                }
+                out["menus"] = menus;
+
+                nlohmann::json commands = nlohmann::json::array();
+                for (const auto& command : commandsModel->getCommands())
+                {
+                    commands.push_back({ { "name", command.name }, { "doc", command.doc } });
+                }
+                out["commands"] = commands;
+                return out;
+            }
+        }
+
         void App::_init(
             const std::shared_ptr<ftk::Context>& context,
             std::vector<std::string>& argv,
@@ -137,14 +263,14 @@ namespace djv
                 "Playback");
             p.cmdLine.dirFilter = ftk::CmdLineOption<std::string>::create(
                 { "-dirFilter" },
-                "Filter the files when opening a directory: a "
+                "Filter the files of the directories on the command line: a "
                 "case-insensitive substring, or a wildcard pattern with "
                 "\"*\" and \"?\" (e.g., \"*.mov\").",
                 "Directories");
             p.cmdLine.dirDepth = ftk::CmdLineOption<int>::create(
                 { "-dirDepth" },
-                "How many directory levels to open: 1 opens the directory "
-                "alone.",
+                "How many levels of the directories on the command line to "
+                "open: 1 opens the directory alone.",
                 "Directories",
                 1);
             p.cmdLine.speed = ftk::CmdLineOption<double>::create(
@@ -281,6 +407,10 @@ namespace djv
             p.cmdLine.listCommands = ftk::CmdLineFlag::create(
                 { "-listCommands" },
                 "Print the list of commands and exit.");
+            p.cmdLine.actionsJSON = ftk::CmdLineFlag::create(
+                { "-actionsJSON" },
+                "Print the menus, the actions and the commands as JSON and "
+                "exit, for the documentation's reference.");
             p.cmdLine.command = ftk::CmdLineListOption<std::string>::create(
                 { "-command" },
                 "Execute a command after startup. The command name may be "
@@ -300,6 +430,19 @@ namespace djv
                 "rate achieved.",
                 "Benchmark",
                 5.0);
+            p.cmdLine.randomInput = ftk::CmdLineOption<double>::create(
+                { "-randomInput" },
+                "Feed random input -- clicks, drags, keys, gestures, seeks -- "
+                "for this many seconds with playback running, headlessly, "
+                "and fail if anything is logged as an error. The sequence is "
+                "set by the seed.",
+                "Testing",
+                30.0);
+            p.cmdLine.randomInputSeed = ftk::CmdLineOption<int>::create(
+                { "-randomInputSeed" },
+                "The seed for the random input.",
+                "Testing",
+                1);
 
             std::vector<std::shared_ptr<ftk::ICmdLineOption> > cmdLineOptions =
             {
@@ -346,9 +489,12 @@ namespace djv
                 p.cmdLine.version,
                 p.cmdLine.sysInfo,
                 p.cmdLine.listCommands,
+                p.cmdLine.actionsJSON,
                 p.cmdLine.command,
                 p.cmdLine.debugLoop,
-                p.cmdLine.benchmark
+                p.cmdLine.benchmark,
+                p.cmdLine.randomInput,
+                p.cmdLine.randomInputSeed
             };
             cmdLineOptions.insert(
                 cmdLineOptions.end(), options.begin(), options.end());
@@ -413,6 +559,16 @@ namespace djv
             return _p->recentFilesModel;
         }
 
+        const std::shared_ptr<models::ColorTabsModel>& App::getColorTabsModel() const
+        {
+            return _p->colorTabsModel;
+        }
+
+        const std::shared_ptr<models::DisplaysModel>& App::getDisplaysModel() const
+        {
+            return _p->displaysModel;
+        }
+
         const std::shared_ptr<models::ColorModel>& App::getColorModel() const
         {
             return _p->colorModel;
@@ -448,6 +604,11 @@ namespace djv
             return _p->annotationsModel;
         }
 
+        const std::shared_ptr<models::ExportQueue>& App::getExportQueue() const
+        {
+            return _p->exportQueue;
+        }
+
         const std::shared_ptr<models::DrawModel>& App::getDrawModel() const
         {
             return _p->drawModel;
@@ -458,9 +619,11 @@ namespace djv
             return
                 _p->cmdLine.hideSetup->found() ||
                 _p->cmdLine.listCommands->found() ||
+                _p->cmdLine.actionsJSON->found() ||
                 _p->cmdLine.command->found() ||
                 isCaptureRun() ||
-                _p->cmdLine.benchmark->found();
+                _p->cmdLine.benchmark->found() ||
+                _p->cmdLine.randomInput->found();
         }
 
         void App::exit()
@@ -474,11 +637,37 @@ namespace djv
             }
             // The base class exit is what actually stops the event loop, so
             // nothing may call it while the question is still open.
-            confirmClose(
+            confirmExit(
                 [this]
                 {
                     ftk::App::exit();
                 });
+        }
+
+        void App::confirmExit(const std::function<void()>& onProceed)
+        {
+            FTK_P();
+            if (!p.exportQueue->observeBusy()->get() || !p.mainWindow)
+            {
+                confirmClose(onProceed);
+                return;
+            }
+            // Each button says what it does: "Cancel" beside a question about
+            // cancelling the exports read as either answer.
+            _context->getSystem<ftk::DialogSystem>()->confirm(
+                "Quit",
+                "Exports are still running; quitting stops them.",
+                p.mainWindow,
+                [this, onProceed](bool value)
+                {
+                    if (value)
+                    {
+                        _p->exportQueue->cancelAll();
+                        confirmClose(onProceed);
+                    }
+                },
+                "Quit",
+                "Keep Exporting");
         }
 
         void App::confirmClose(const std::function<void()>& onProceed)
@@ -489,7 +678,7 @@ namespace djv
             // markers or drawings, which exist nowhere but here -- without
             // ever saving. Opening loose media and only looking never asks.
             const bool hasFeedback =
-                !p.markersModel->getMarkers().empty() ||
+                !p.markersModel->getStoredMarkers().empty() ||
                 !p.annotationsModel->getAnnotations().empty();
             if (!p.reviewModified ||
                 (p.reviewPath.empty() && !hasFeedback) ||
@@ -588,16 +777,6 @@ namespace djv
             return _p->toolWidgetFactory;
         }
 
-        std::shared_ptr<ftk::IObservable<ui::Guides> > App::observeGuides() const
-        {
-            return _p->guides;
-        }
-
-        void App::setGuides(const ui::Guides& value)
-        {
-            _p->guides->setIfChanged(value);
-        }
-
         const std::shared_ptr<TagsModel>& App::getTagsModel() const
         {
             return _p->tagsModel;
@@ -633,28 +812,222 @@ namespace djv
         void App::setSecondaryWindow(bool value)
         {
             FTK_P();
+            // As the user leaves it, to open again at the next start.
+            p.displaysModel->setSecondaryOpen(value);
+            _secondaryWindowOpen(value);
+        }
+
+        void App::_secondaryWindowRestore()
+        {
+            FTK_P();
+            // Open again if it was open when the application quit, on its
+            // monitor. Not when that monitor is not connected: a window on
+            // the desktop in its place would be a surprise, and the choice is
+            // kept for when the monitor is back.
+            const models::SecondaryDisplay& secondary = p.displaysModel->getSecondary();
+            // Not in a run nobody is watching: a capture, a benchmark.
+            if (!secondary.open ||
+                isCaptureRun() ||
+                p.cmdLine.benchmark->found() ||
+                p.cmdLine.randomInput->found())
+            {
+                return;
+            }
+#if !(defined(__APPLE__) && TARGET_OS_IPHONE)
+            if (!secondary.monitor.empty())
+            {
+                const auto monitors = observeMonitors()->get();
+                const auto i = std::find_if(
+                    monitors.begin(),
+                    monitors.end(),
+                    [&secondary](const ftk::MonitorInfo& value)
+                    {
+                        return value.name == secondary.monitor;
+                    });
+                if (i == monitors.end())
+                {
+                    _context->log(
+                        "djv::app::App",
+                        ftk::Format("Monitor \"{0}\" is not connected, the secondary window is not opened").
+                            arg(secondary.monitor));
+                    return;
+                }
+            }
+#endif // TARGET_OS_IPHONE
+            // The main window first: the application shows its first window
+            // only when no window is showing yet, and the secondary window
+            // would be one.
+            if (p.mainWindow)
+            {
+                p.mainWindow->show();
+            }
+            _secondaryWindowOpen(true);
+        }
+
+        void App::_secondaryWindowOpen(bool value)
+        {
+            FTK_P();
             if (p.secondaryWindowActive->setIfChanged(value))
             {
                 if (value)
                 {
-                    p.secondaryWindow = SecondaryWindow::create(
-                        _context,
-                        std::dynamic_pointer_cast<App>(shared_from_this()));
-                    p.secondaryWindow->setCloseCallback(
-                        [this]
-                        {
-                            FTK_P();
-                            p.secondaryWindowActive->setIfChanged(false);
-                            p.secondaryWindow.reset();
-                        });
-                    p.secondaryWindow->show();
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+                    // On a tablet the second window is the second screen,
+                    // a television or a monitor on the adapter: with one
+                    // screen it would only cover the first. The screen is
+                    // decided as the window is made, so it is asked for
+                    // here.
+                    const auto monitors = observeMonitors()->get();
+                    if (monitors.size() < 2)
+                    {
+                        _context->log(
+                            "djv::app::App",
+                            "No second screen for the secondary window",
+                            ftk::LogType::Warning);
+                        p.secondaryWindowActive->setIfChanged(false);
+                        return;
+                    }
+                    // The whole of it: a television shows one window.
+                    _secondaryWindowCreate(1, monitors[1].size, false);
+#else // TARGET_OS_IPHONE
+                    // On the monitor chosen for it in the Displays tool,
+                    // filling it, when that monitor is there.
+                    _secondaryMonitorUpdate();
+#endif // TARGET_OS_IPHONE
                 }
                 else if (p.secondaryWindow)
                 {
+                    p.secondaryWindow->setCloseCallback(nullptr);
                     p.secondaryWindow->close();
                     p.secondaryWindow.reset();
+                    p.secondaryMonitorApplied.reset();
                 }
             }
+        }
+
+        void App::_secondaryWindowCreate(int screen, const ftk::Size2I& size, bool fullScreen)
+        {
+            FTK_P();
+            if (p.secondaryWindow)
+            {
+                // Replaced, not closed: the window stays on.
+                p.secondaryWindow->setCloseCallback(nullptr);
+                p.secondaryWindow->close();
+                p.secondaryWindow.reset();
+            }
+            p.secondaryWindow = SecondaryWindow::create(
+                _context,
+                std::dynamic_pointer_cast<App>(shared_from_this()),
+                nullptr,
+                screen,
+                size);
+            p.secondaryWindow->setCloseCallback(
+                [this]
+                {
+                    FTK_P();
+                    // Closed by the user, so it stays closed next time.
+                    p.displaysModel->setSecondaryOpen(false);
+                    p.secondaryWindowActive->setIfChanged(false);
+                    p.secondaryWindow.reset();
+                    p.secondaryMonitorApplied.reset();
+                });
+            // The main viewport's view as it is now, for a window that
+            // follows it: it was given the next change, and until then
+            // fitted a picture the viewport had zoomed.
+            if (p.mainWindow)
+            {
+                auto viewport = p.mainWindow->getViewport();
+                p.secondaryWindow->setView(
+                    viewport->getViewPos(),
+                    viewport->getZoom(),
+                    viewport->hasFrameView(),
+                    viewport->getGeometry().size());
+            }
+#if defined(__linux__)
+            // Full screen before it is first shown, so that it appears on
+            // its monitor already filling it: shown first, a Wayland
+            // compositor put it on a display of its own choosing and then
+            // moved it, with an animation, or left it there.
+            if (fullScreen)
+            {
+                p.secondaryWindow->setFullScreen(true);
+            }
+            p.secondaryWindow->show();
+#else // __linux__
+            p.secondaryWindow->show();
+            if (fullScreen)
+            {
+                p.secondaryWindow->setFullScreen(true);
+            }
+#endif // __linux__
+            // The picture alone on a monitor it fills: no heads up display,
+            // as presentation mode does for the main window.
+            p.secondaryWindow->getViewport()->setHUDActive(!fullScreen);
+            // Playback is paced to the display showing the picture; once
+            // the window is gone, to the main window's again.
+            setPacedWindow(p.secondaryWindow);
+        }
+
+        void App::_secondaryMonitorUpdate()
+        {
+            FTK_P();
+#if !(defined(__APPLE__) && TARGET_OS_IPHONE)
+            if (!p.secondaryWindowActive->get())
+            {
+                return;
+            }
+            // A monitor is known by name: the order the system lists them in
+            // changes when one is plugged in. One that is not there gives a
+            // window, and the choice becomes a window: what is seen and what
+            // the Displays tool says should agree.
+            const std::string name = p.displaysModel->getSecondary().monitor;
+            const auto monitors = observeMonitors()->get();
+            int screen = -1;
+            for (size_t i = 0; i < monitors.size(); ++i)
+            {
+                if (monitors[i].name == name)
+                {
+                    screen = static_cast<int>(i);
+                    break;
+                }
+            }
+            if (!name.empty() && -1 == screen)
+            {
+                _context->log(
+                    "djv::app::App",
+                    ftk::Format("Monitor \"{0}\" is not connected, the secondary window is a window").
+                        arg(name),
+                    ftk::LogType::Warning);
+                p.displaysModel->setSecondaryMonitor(std::string());
+                return;
+            }
+            if (p.secondaryWindow &&
+                p.secondaryMonitorApplied.has_value() &&
+                p.secondaryMonitorApplied.value() == name)
+            {
+                return;
+            }
+            p.secondaryMonitorApplied = name;
+            if (name.empty())
+            {
+                if (p.secondaryWindow)
+                {
+                    p.secondaryWindow->setFullScreen(false);
+                    p.secondaryWindow->getViewport()->setHUDActive(true);
+                }
+                else
+                {
+                    _secondaryWindowCreate(-1, ftk::Size2I(1280, 960), false);
+                }
+            }
+            else
+            {
+                // Made again on the monitor rather than moved there: a
+                // window leaving full screen does it in its own time, and
+                // one moved while it does lands where it was.
+                _secondaryWindowCreate(screen, ftk::Size2I(1280, 960), true);
+            }
+#endif // TARGET_OS_IPHONE
         }
 
         std::vector<std::string> App::getSysInfo() const
@@ -726,6 +1099,31 @@ namespace djv
             repairShellAssociations(_context);
 
             _mainWindowInit();
+            _secondaryWindowRestore();
+
+            // What Help > System Information shows, in the log as well: the
+            // log is what gets sent, and it had neither the version nor
+            // what was drawing. After the window is made, which is what
+            // knows the renderer.
+            {
+                std::vector<std::string> lines;
+                for (const auto& line : getSysInfo())
+                {
+                    if (!line.empty())
+                    {
+                        lines.push_back("    " + line);
+                    }
+                }
+                _context->getLogSystem()->print(
+                    "djv::app::App",
+                    "System information:\n" + ftk::join(lines, '\n'));
+            }
+
+            if (p.cmdLine.actionsJSON->found())
+            {
+                std::cout << getActionsJSON(p.mainWindow, p.commandsModel).dump(4) << std::endl;
+                return;
+            }
 
             if (p.cmdLine.listCommands->found())
             {
@@ -825,7 +1223,10 @@ namespace djv
                             {
                                 path = ftk::expandSeq(path);
                             }
-                            open(path);
+                            {
+                                Private::OpeningInputs opening(p.openingInputs);
+                                open(path);
+                            }
                             if (auto player = p.player->get())
                             {
                                 player->forward();
@@ -839,22 +1240,53 @@ namespace djv
                     });
             }
 
+            if (p.cmdLine.randomInput->found())
+            {
+                // The system's file dialog waits for a person to close it,
+                // and the random input opened one: the run stood still on
+                // screen until somebody did.
+                p.settingsModel->setNativeFileDialogAllowed(false);
+                p.randomInput = RandomInput::create(
+                    _context, std::dynamic_pointer_cast<App>(shared_from_this()),
+                    p.cmdLine.randomInput->getValue(),
+                    static_cast<unsigned>(p.cmdLine.randomInputSeed->getValue()));
+                if (!p.randomInput->begin())
+                {
+                    throw std::runtime_error("Cannot set up the random input");
+                }
+                ftk::App::run();
+                _logSessionSummary();
+                _saveSettings();
+#if !(defined(__APPLE__) && TARGET_OS_IPHONE)
+                if (!p.randomInput->succeeded())
+                {
+                    throw std::runtime_error("The random input logged errors");
+                }
+#endif // TARGET_OS_IPHONE
+                return;
+            }
+
             if (p.cmdLine.benchmark->found())
             {
-                auto benchmark = Benchmark::create(
+                p.benchmark = Benchmark::create(
                     _context, std::dynamic_pointer_cast<App>(shared_from_this()),
                     p.cmdLine.benchmark->getValue());
-                if (!benchmark->begin())
+                if (!p.benchmark->begin())
                 {
                     throw std::runtime_error("Cannot set up the benchmark");
                 }
                 ftk::App::run();
                 _logSessionSummary();
                 _saveSettings();
-                if (!benchmark->succeeded())
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+                // run() has only started the loop here; the benchmark
+                // reports to the log when its time is up.
+#else // TARGET_OS_IPHONE
+                if (!p.benchmark->succeeded())
                 {
                     throw std::runtime_error("The benchmark produced no measurement");
                 }
+#endif // TARGET_OS_IPHONE
                 return;
             }
 
@@ -958,6 +1390,25 @@ namespace djv
             review["path"] = ftk::fromFileSystem(p.reviewPath);
             review["modified"] = p.reviewModified;
             review["markers"] = p.markersModel->getMarkers().size();
+            // Where they are and what they are called, for a script to check
+            // what Detect Cuts or an import made.
+            nlohmann::json markers = nlohmann::json::array();
+            for (const auto& marker : p.markersModel->getMarkers())
+            {
+                nlohmann::json j;
+                j["name"] = marker.name;
+                j["text"] = marker.text;
+                if (marker.range.has_value())
+                {
+                    j["start"] = marker.range->start_time().value();
+                    j["duration"] = marker.range->duration().value();
+                }
+                markers.push_back(j);
+            }
+            review["markerList"] = markers;
+            // The frames the previous and next marker actions walk: the
+            // markers' and the drawings' of the files showing.
+            review["jumps"] = p.reviewMarkers->get();
             review["annotations"] = p.annotationsModel->getAnnotations().size();
             out["review"] = review;
 
@@ -1038,6 +1489,10 @@ namespace djv
             get("ext", settings.movieExt);
             get("preset", settings.moviePreset);
             get("audioCodec", settings.movieAudioCodec);
+            if (args.is_object() && args.contains("burnAnnotations"))
+            {
+                settings.burnAnnotations = getBool("burnAnnotations");
+            }
 
             const std::string path = ftk::Path(
                 settings.dir,
@@ -1070,7 +1525,7 @@ namespace djv
                 if (auto plugin = _context->getSystem<tl::WriteSystem>()->
                     getPlugin<tl::ffmpeg::WritePlugin>())
                 {
-                    for (const auto& preset : plugin->getWritePresets())
+                    for (const auto& preset : plugin->getWritePresets(p.settingsModel->getIOOptions()))
                     {
                         names.push_back(preset.name);
                     }
@@ -1093,7 +1548,7 @@ namespace djv
                 // the preset is written to, and a script asking for another
                 // is told rather than quietly given one of them.
                 for (const auto& preset : _context->getSystem<tl::WriteSystem>()->
-                    getPlugin<tl::ffmpeg::WritePlugin>()->getWritePresets())
+                    getPlugin<tl::ffmpeg::WritePlugin>()->getWritePresets(p.settingsModel->getIOOptions()))
                 {
                     if (preset.name == settings.moviePreset &&
                         !preset.exts.empty() &&
@@ -1130,6 +1585,7 @@ namespace djv
             p.toolWidgetFactory->addTool("Audio", &AudioTool::create);
             p.toolWidgetFactory->addTool("Color Picker", &ColorPickerTool::create);
             p.toolWidgetFactory->addTool("Color", &ColorTool::create);
+            p.toolWidgetFactory->addTool("Displays", &DisplaysTool::create);
             p.toolWidgetFactory->addTool("Diagnostics", &DiagTool::create);
             p.toolWidgetFactory->addTool("Export", &ExportTool::create);
             p.toolWidgetFactory->addTool("Files", &FilesTool::create);
@@ -1137,12 +1593,10 @@ namespace djv
             p.toolWidgetFactory->addTool("Magnify", &MagnifyTool::create);
             p.toolWidgetFactory->addTool("Messages", &MessagesTool::create);
             p.toolWidgetFactory->addTool("Review", &ReviewTool::create);
+            p.toolWidgetFactory->addTool("Scopes", &ScopesTool::create);
             p.toolWidgetFactory->addTool("Settings", &SettingsTool::create);
             p.toolWidgetFactory->addTool("System Log", &SysLogTool::create);
             p.toolWidgetFactory->addTool("Tags", &TagsTool::create);
-
-            // APFX: the viewer guides.
-            p.guides = ftk::Observable<ui::Guides>::create(ui::Guides());
 
             // APFX: the tags, before the main window, which draws them.
             p.tagsModel = TagsModel::create(
@@ -1157,12 +1611,31 @@ namespace djv
             p.mainWindow = MainWindow::create(
                 _context,
                 std::dynamic_pointer_cast<App>(shared_from_this()));
+            // The exports render in the main window's graphics context, and
+            // a tick of the queue can come after another window has drawn
+            // in its own.
+            std::weak_ptr<MainWindow> mainWindowWeak(p.mainWindow);
+            p.exportQueue->setMakeCurrent(
+                [mainWindowWeak]
+                {
+                    if (auto mainWindow = mainWindowWeak.lock())
+                    {
+                        mainWindow->makeCurrent();
+                    }
+                });
             p.mainWindow->setCloseCallback(
                 [this]
                 {
                     FTK_P();
+                    // Asked about already, if anyone was there to ask; what
+                    // they render with goes with the window's context.
+                    p.mainWindow->makeCurrent();
+                    p.exportQueue->cancelAll();
                     if (p.secondaryWindow)
                     {
+                        // Closed by quitting, not by the user: it opens
+                        // again at the next start.
+                        p.secondaryWindow->setCloseCallback(nullptr);
                         p.secondaryWindow->close();
                         p.secondaryWindow.reset();
                     }
@@ -1240,6 +1713,73 @@ namespace djv
                         _p->mainWindow->getViewport()->getZoom(),
                         value);
                 });
+            // The plain left button has one owner: a drawing tool or a mouse
+            // tool, whichever was chosen last. Both took it before, and one
+            // drag drew while it panned, wiped or picked.
+            p.mouseToolDrawObserver = ftk::Observer<models::MouseSettings>::create(
+                p.settingsModel->observeMouse(),
+                [this](const models::MouseSettings& value)
+                {
+                    if (value.tool != models::MouseTool::None &&
+                        _p->drawModel->isEnabled())
+                    {
+                        _p->drawModel->setEnabled(false);
+                    }
+                });
+            p.drawEnabledToolObserver = ftk::Observer<bool>::create(
+                p.drawModel->observeEnabled(),
+                [this](bool value)
+                {
+                    auto mouse = _p->settingsModel->getMouse();
+                    if (value && mouse.tool != models::MouseTool::None)
+                    {
+                        mouse.tool = models::MouseTool::None;
+                        _p->settingsModel->setMouse(mouse);
+                    }
+                });
+
+            // The markers and drawings are signed with the author from the
+            // settings, or the user name where that is empty.
+            p.reviewSettingsObserver = ftk::Observer<models::ReviewSettings>::create(
+                p.settingsModel->observeReview(),
+                [](const models::ReviewSettings& value)
+                {
+                    models::setReviewAuthor(value.author);
+                });
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+            // The secondary window lives on the second screen, and goes
+            // with it: the adapter pulled, or AirPlay ended, leaves a
+            // window drawing to a screen that is gone.
+            p.monitorsObserver = ftk::ListObserver<ftk::MonitorInfo>::create(
+                observeMonitors(),
+                [this](const std::vector<ftk::MonitorInfo>& value)
+                {
+                    if (value.size() < 2 && _p->secondaryWindowActive->get())
+                    {
+                        _context->log(
+                            "djv::app::App",
+                            "Second screen gone, closing the secondary window");
+                        // Not the user closing it: it opens again with the
+                        // screen at the next start.
+                        _secondaryWindowOpen(false);
+                    }
+                });
+#else // TARGET_OS_IPHONE
+            // The monitor the secondary window fills: chosen in the Displays
+            // tool, or plugged in or out.
+            p.monitorsObserver = ftk::ListObserver<ftk::MonitorInfo>::create(
+                observeMonitors(),
+                [this](const std::vector<ftk::MonitorInfo>&)
+                {
+                    _secondaryMonitorUpdate();
+                });
+            p.secondaryDisplayObserver = ftk::Observer<models::SecondaryDisplay>::create(
+                p.displaysModel->observeSecondary(),
+                [this](const models::SecondaryDisplay&)
+                {
+                    _secondaryMonitorUpdate();
+                });
+#endif // TARGET_OS_IPHONE
 
             // Apply any view state from a review opened before the window existed
             // (e.g. a ".djvr" passed on the command line).

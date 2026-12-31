@@ -25,6 +25,9 @@ namespace djv
             std::shared_ptr<ui::ViewOutlineWidget> outlineWidget;
             std::shared_ptr<ui::ViewGridWidget> gridWidget;
             std::shared_ptr<ui::ViewCenterMarkerWidget> centerMarkerWidget;
+            std::shared_ptr<ui::ViewFrameGuideWidget> frameGuideWidget;
+            std::shared_ptr<ui::ViewSafeAreasWidget> safeAreasWidget;
+            std::shared_ptr<ui::ViewDataWindowWidget> dataWindowWidget;
             std::shared_ptr<ui::ViewClippingWarningWidget> clippingWarningWidget;
             std::shared_ptr<ui::ViewHUDWidget> hudWidget;
             std::map<std::string, std::shared_ptr<ftk::Bellows> > bellows;
@@ -54,6 +57,9 @@ namespace djv
             p.outlineWidget = ui::ViewOutlineWidget::create(context, viewportModel);
             p.gridWidget = ui::ViewGridWidget::create(context, viewportModel);
             p.centerMarkerWidget = ui::ViewCenterMarkerWidget::create(context, viewportModel);
+            p.frameGuideWidget = ui::ViewFrameGuideWidget::create(context, viewportModel);
+            p.safeAreasWidget = ui::ViewSafeAreasWidget::create(context, viewportModel);
+            p.dataWindowWidget = ui::ViewDataWindowWidget::create(context, viewportModel);
             p.clippingWarningWidget = ui::ViewClippingWarningWidget::create(context, viewportModel);
             p.hudWidget = ui::ViewHUDWidget::create(context, viewportModel);
 
@@ -67,19 +73,28 @@ namespace djv
             p.bellows["Background"]->setWidget(p.backgroundWidget);
             p.bellows["Outline"] = ftk::Bellows::create(context, "Outline", layout);
             p.bellows["Outline"]->setWidget(p.outlineWidget);
-            p.bellows["Outline"]->setToolWidget(p.outlineWidget->getEnabledCheckBox());
+            p.bellows["Outline"]->setCheckWidget(p.outlineWidget->getEnabledCheckBox());
             p.bellows["Grid"] = ftk::Bellows::create(context, "Grid", layout);
             p.bellows["Grid"]->setWidget(p.gridWidget);
-            p.bellows["Grid"]->setToolWidget(p.gridWidget->getEnabledCheckBox());
+            p.bellows["Grid"]->setCheckWidget(p.gridWidget->getEnabledCheckBox());
             p.bellows["CenterMarker"] = ftk::Bellows::create(context, "Center Marker", layout);
             p.bellows["CenterMarker"]->setWidget(p.centerMarkerWidget);
-            p.bellows["CenterMarker"]->setToolWidget(p.centerMarkerWidget->getEnabledCheckBox());
+            p.bellows["CenterMarker"]->setCheckWidget(p.centerMarkerWidget->getEnabledCheckBox());
+            p.bellows["FrameGuide"] = ftk::Bellows::create(context, "Frame Guide", layout);
+            p.bellows["FrameGuide"]->setWidget(p.frameGuideWidget);
+            p.bellows["FrameGuide"]->setCheckWidget(p.frameGuideWidget->getEnabledCheckBox());
+            p.bellows["SafeAreas"] = ftk::Bellows::create(context, "Safe Areas", layout);
+            p.bellows["SafeAreas"]->setWidget(p.safeAreasWidget);
+            p.bellows["SafeAreas"]->setCheckWidget(p.safeAreasWidget->getEnabledCheckBox());
+            p.bellows["DataWindow"] = ftk::Bellows::create(context, "Data Window", layout);
+            p.bellows["DataWindow"]->setWidget(p.dataWindowWidget);
+            p.bellows["DataWindow"]->setCheckWidget(p.dataWindowWidget->getEnabledCheckBox());
             p.bellows["ClippingWarning"] = ftk::Bellows::create(context, "Clipping Warning", layout);
             p.bellows["ClippingWarning"]->setWidget(p.clippingWarningWidget);
-            p.bellows["ClippingWarning"]->setToolWidget(p.clippingWarningWidget->getEnabledCheckBox());
+            p.bellows["ClippingWarning"]->setCheckWidget(p.clippingWarningWidget->getEnabledCheckBox());
             p.bellows["HUD"] = ftk::Bellows::create(context, "HUD", layout);
             p.bellows["HUD"]->setWidget(p.hudWidget);
-            p.bellows["HUD"]->setToolWidget(p.hudWidget->getEnabledCheckBox());
+            p.bellows["HUD"]->setCheckWidget(p.hudWidget->getEnabledCheckBox());
             // The sections' labels share one width, so they line up as one
             // form would.
             ftk::setFormGroup(layout, ftk::FormGroup::create());

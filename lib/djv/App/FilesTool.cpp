@@ -3,15 +3,19 @@
 
 #include <djv/App/FilesTool.h>
 
+#include <djv/UI/Tooltips.h>
+
 #include <djv/UI/FrameRangePopup.h>
 
 #include <djv/Models/FilesModel.h>
 
 #include <djv/App/App.h>
 #include <djv/UI/FileThumbnail.h>
+#include <djv/Models/ColorModel.h>
 #include <djv/Models/SettingsModel.h>
 
 #include <tlRender/Timeline/Util.h>
+#include <tlRender/UI/ThumbnailColors.h>
 
 #include <ftk/UI/Bellows.h>
 #include <ftk/UI/ButtonGroup.h>
@@ -88,13 +92,21 @@ namespace djv
             std::shared_ptr<ftk::FloatEditSlider> wipeXSlider;
             std::shared_ptr<ftk::FloatEditSlider> wipeYSlider;
             std::shared_ptr<ftk::FloatEditSlider> wipeRotationSlider;
+            std::shared_ptr<ftk::CheckBox> wipeHandlesCheckBox;
             std::shared_ptr<ftk::FloatEditSlider> overlaySlider;
             std::shared_ptr<ftk::FloatEditSlider> differenceGainSlider;
             std::shared_ptr<ftk::ComboBox> compareTimeComboBox;
             std::shared_ptr<ftk::CheckBox> sameSizeCheckBox;
+            std::shared_ptr<ftk::Label> frameStoreLabel;
+            std::shared_ptr<ftk::ToolButton> frameStoreClearButton;
+            std::shared_ptr<ftk::HorizontalLayout> frameStoreLayout;
             std::shared_ptr<ftk::FormLayout> compareLayout;
             std::map<std::string, std::shared_ptr<ftk::Bellows> > bellows;
             std::shared_ptr<ftk::ItemButtonList> fileList;
+
+            // The thumbnails are drawn in the picture's color, each with
+            // its own file's input.
+            std::shared_ptr<tl::ui::ThumbnailColors> thumbnailColors;
 
             // Where a dragged file would land: an index into the rows,
             // counting the gap after the last one, or -1 for nowhere.
@@ -115,6 +127,10 @@ namespace djv
             std::shared_ptr<ftk::ListObserver<std::string> > mediaReferenceKeysObserver;
             std::shared_ptr<ftk::Observer<tl::CompareOptions> > compareObserver;
             std::shared_ptr<ftk::Observer<tl::CompareTime> > compareTimeObserver;
+            std::shared_ptr<ftk::Observer<bool> > wipeHandlesObserver;
+            std::shared_ptr<ftk::Observer<std::optional<models::StoredFrame> > > frameStoreObserver;
+            std::shared_ptr<ftk::Observer<tl::OCIOOptions> > ocioOptionsObserver;
+            std::shared_ptr<ftk::Observer<tl::LUTOptions> > lutOptionsObserver;
         };
 
         void FilesTool::_init(
@@ -134,6 +150,7 @@ namespace djv
             FTK_P();
 
             p.settings = app->getSettings();
+            p.thumbnailColors = std::make_shared<tl::ui::ThumbnailColors>();
 
             p.rangeTimer = ftk::Timer::create(context);
 
@@ -155,6 +172,11 @@ namespace djv
             p.wipeRotationSlider->setStep(1.F);
             p.wipeRotationSlider->setLargeStep(10.F);
             p.wipeRotationSlider->setDefault(0.F);
+            p.wipeHandlesCheckBox = ftk::CheckBox::create(context);
+            p.wipeHandlesCheckBox->setHStretch(ftk::Stretch::Expanding);
+            p.wipeHandlesCheckBox->setTooltip(
+                ui::tooltip("Files/WipeHandles"));
+            ftk::setScreenshotTag(p.wipeHandlesCheckBox, "Files.WipeHandles");
 
             p.overlaySlider = ftk::FloatEditSlider::create(context);
             p.overlaySlider->setDefault(.5F);
@@ -166,26 +188,33 @@ namespace djv
             p.differenceGainSlider->setDefault(1.F);
             p.differenceGainSlider->getModel()->setRangeSoft(true);
             p.differenceGainSlider->setTooltip(
-                "Multiply the difference, so that a small one can be seen.\n"
-                "A compressed file differs from its source by a code value\n"
-                "or two, which is not distinguishable from black on its own.");
+                ui::tooltip("Files/DifferenceGain"));
 
             p.compareTimeComboBox = ftk::ComboBox::create(
                 context,
                 models::getCompareTimeLabels());
             p.compareTimeComboBox->setTooltip(
-                "Which frame of each file is shown together: the same frame\n"
-                "counted from the start of each, or the same timecode.\n"
-                "Files whose timecodes do not overlap have nothing to show\n"
-                "together.");
+                ui::tooltip("Files/CompareTime"));
             p.compareTimeComboBox->setHStretch(ftk::Stretch::Expanding);
             ftk::setScreenshotTag(p.compareTimeComboBox, "Files.CompareTime");
 
             p.sameSizeCheckBox = ftk::CheckBox::create(context);
             p.sameSizeCheckBox->setHStretch(ftk::Stretch::Expanding);
             p.sameSizeCheckBox->setTooltip(
-                "Draw the compared files at the size of the current file,\n"
-                "so a smaller one is not shown tiny beside it.");
+                ui::tooltip("Files/SameSize"));
+
+            // The stored frame (Compare > Store Frame), by name, and a button
+            // to clear it: the status bar says what is shown, and
+            // this says which, off the picture (#627).
+            p.frameStoreLayout = ftk::HorizontalLayout::create(context);
+            p.frameStoreLayout->setSpacingRole(ftk::SizeRole::SpacingSmall);
+            p.frameStoreLabel = ftk::Label::create(context, p.frameStoreLayout);
+            p.frameStoreLabel->setHStretch(ftk::Stretch::Expanding);
+            p.frameStoreLabel->setClipText(true);
+            ftk::setScreenshotTag(p.frameStoreLabel, "Files.FrameStore");
+            p.frameStoreClearButton = ftk::ToolButton::create(context, p.frameStoreLayout);
+            p.frameStoreClearButton->setIcon("Clear");
+            p.frameStoreClearButton->setTooltip(ui::tooltip("Files/FrameStoreClear"));
 
             auto layout = ftk::VerticalLayout::create(context);
             layout->setSpacingRole(ftk::SizeRole::None);
@@ -203,9 +232,11 @@ namespace djv
             p.compareLayout = ftk::FormLayout::create(context, vLayout);
             p.compareLayout->setSpacingRole(ftk::SizeRole::SpacingSmall);
             p.compareLayout->addRow("Mode:", p.compareComboBox);
+            p.compareLayout->addRow("Frame store:", p.frameStoreLayout);
             p.compareLayout->addRow("X:", p.wipeXSlider);
             p.compareLayout->addRow("Y:", p.wipeYSlider);
             p.compareLayout->addRow("Rotation:", p.wipeRotationSlider);
+            p.compareLayout->addRow("Handles:", p.wipeHandlesCheckBox);
             p.compareLayout->addRow("Amount:", p.overlaySlider);
             p.compareLayout->addRow("Gain:", p.differenceGainSlider);
             p.compareLayout->addRow("Sync by:", p.compareTimeComboBox);
@@ -311,6 +342,15 @@ namespace djv
                     }
                 });
 
+            p.frameStoreClearButton->setClickedCallback(
+                [appWeak]
+                {
+                    if (auto app = appWeak.lock())
+                    {
+                        app->getFilesModel()->setFrameStore(std::nullopt);
+                    }
+                });
+
             p.compareTimeComboBox->setIndexCallback(
                 [appWeak](int value)
                 {
@@ -318,6 +358,15 @@ namespace djv
                     {
                         app->getFilesModel()->setCompareTime(
                             static_cast<tl::CompareTime>(value));
+                    }
+                });
+
+            p.wipeHandlesCheckBox->setCheckedCallback(
+                [appWeak](bool value)
+                {
+                    if (auto app = appWeak.lock())
+                    {
+                        app->getFilesModel()->setWipeHandles(value);
                     }
                 });
 
@@ -380,6 +429,43 @@ namespace djv
                 {
                     _p->compareTimeComboBox->setCurrentIndex(static_cast<int>(value));
                 });
+
+            p.wipeHandlesObserver = ftk::Observer<bool>::create(
+                app->getFilesModel()->observeWipeHandles(),
+                [this](bool value)
+                {
+                    _p->wipeHandlesCheckBox->setChecked(value);
+                });
+
+            p.frameStoreObserver = ftk::Observer<std::optional<models::StoredFrame> >::create(
+                app->getFilesModel()->observeFrameStore(),
+                [this](const std::optional<models::StoredFrame>& value)
+                {
+                    FTK_P();
+                    p.frameStoreLabel->setText(value.has_value() ? value->label : std::string());
+                    p.compareLayout->setRowVisible(p.frameStoreLayout, value.has_value());
+                });
+
+            auto colorModel = app->getColorModel();
+            p.thumbnailColors->setOCIOInputResolver(
+                [colorModel](const std::string& path, const ftk::ImageTags& tags)
+                {
+                    return colorModel->resolveLayerInput(path, tags);
+                });
+            p.ocioOptionsObserver = ftk::Observer<tl::OCIOOptions>::create(
+                colorModel->observeOCIOOptions(),
+                [this](const tl::OCIOOptions& value)
+                {
+                    _p->thumbnailColors->setOCIOOptions(value);
+                    _thumbnailColorsUpdate();
+                });
+            p.lutOptionsObserver = ftk::Observer<tl::LUTOptions>::create(
+                colorModel->observeLUTOptions(),
+                [this](const tl::LUTOptions& value)
+                {
+                    _p->thumbnailColors->setLUTOptions(value);
+                    _thumbnailColorsUpdate();
+                });
         }
 
         FilesTool::FilesTool() :
@@ -428,6 +514,15 @@ namespace djv
                         p.rangeItem.reset();
                     }
                 });
+        }
+
+        void FilesTool::_thumbnailColorsUpdate()
+        {
+            FTK_P();
+            for (const auto& widget : p.widgets)
+            {
+                widget.thumbnail->setColors(p.thumbnailColors);
+            }
         }
 
         void FilesTool::_filesUpdate(const std::vector<std::shared_ptr<models::FilesModelItem> >& value)
@@ -483,6 +578,7 @@ namespace djv
             p.widgets.clear();
             p.bButtonGroup->clearButtons();
             p.fileList->clear();
+            p.thumbnailColors->prune();
             auto appWeak = _app;
             if (auto app = appWeak.lock())
             {
@@ -506,7 +602,7 @@ namespace djv
                         widget.button->setAcceptsKeyFocus(false);
                         widget.button->setChecked(item == a);
                         widget.button->setTooltip(
-                            item->path.get() + "\n\nSet the A file.");
+                            item->path.get() + "\n\n" + ui::tooltip("Files/SetA"));
                         ftk::setScreenshotTag(
                             widget.button,
                             item == a ? "Files.CurrentFile" : "");
@@ -519,6 +615,7 @@ namespace djv
                             item,
                             app->getSettingsModel()->getIOOptions(),
                             rowLayout);
+                        widget.thumbnail->setColors(p.thumbnailColors);
                         ftk::setScreenshotTag(
                             widget.thumbnail,
                             ftk::Format("Files.FileThumbnail{0}").arg(row));
@@ -583,12 +680,17 @@ namespace djv
                             });
                         auto thumbnailWeak =
                             std::weak_ptr<ui::FileThumbnail>(widget.thumbnail);
+                        auto colorsWeak =
+                            std::weak_ptr<tl::ui::ThumbnailColors>(p.thumbnailColors);
                         widget.button->setDragDropCursorCallback(
-                            [thumbnailWeak]() -> std::shared_ptr<ftk::Image>
+                            [thumbnailWeak, colorsWeak]() -> std::shared_ptr<ftk::Image>
                             {
                                 auto thumbnail = thumbnailWeak.lock();
+                                auto colors = colorsWeak.lock();
                                 return thumbnail ?
-                                    thumbnail->getThumbnail() :
+                                    (colors ?
+                                        colors->get(thumbnail->getThumbnail()) :
+                                        thumbnail->getThumbnail()) :
                                     nullptr;
                             });
 
@@ -608,7 +710,7 @@ namespace djv
                         widget.layerComboBox->setItems(item->videoLayers);
                         widget.layerComboBox->setCurrentIndex(item->videoLayer);
                         widget.layerComboBox->setVAlign(ftk::VAlign::Center);
-                        widget.layerComboBox->setTooltip("Set the current layer.");
+                        widget.layerComboBox->setTooltip(ui::tooltip("Files/Layer"));
                         // Layer names can be long -- and are, in a multi part
                         // EXR. The menu still shows them whole.
                         // Kept from the end: layer names share a prefix and
@@ -634,7 +736,7 @@ namespace djv
                         widget.mediaReferenceComboBox->setItems(mediaReferenceItems(*item));
                         widget.mediaReferenceComboBox->setCurrentIndex(mediaReferenceIndex(*item));
                         widget.mediaReferenceComboBox->setVAlign(ftk::VAlign::Center);
-                        widget.mediaReferenceComboBox->setTooltip("Set the media reference.");
+                        widget.mediaReferenceComboBox->setTooltip(ui::tooltip("Files/MediaReference"));
                         widget.mediaReferenceComboBox->setElide(12, ftk::ElideMode::Right);
                         widget.mediaReferenceComboBox->setVisible(!item->mediaReferenceKeys.empty());
                         widget.mediaReferenceComboBox->setIndexCallback(
@@ -682,7 +784,7 @@ namespace djv
                                 controlsLayout);
                             widget.rangeButton->setVAlign(ftk::VAlign::Center);
                             widget.rangeButton->setTooltip(
-                                "The frame range of the sequence.");
+                                ui::tooltip("Files/Range"));
 
                             auto buttonWeak =
                                 std::weak_ptr<ftk::ToolButton>(widget.rangeButton);
@@ -709,7 +811,7 @@ namespace djv
                             widget.bButton,
                             i != b.end() ? "Files.BFile" : "");
                         widget.bButton->setVAlign(ftk::VAlign::Center);
-                        widget.bButton->setTooltip("Set the B file(s).");
+                        widget.bButton->setTooltip(ui::tooltip("Files/B"));
                         p.bButtonGroup->addButton(widget.bButton);
 
                         // Breathing room after the "B": the row's edge is
@@ -915,6 +1017,7 @@ namespace djv
             p.compareLayout->setRowVisible(p.wipeXSlider, value.compare == tl::Compare::Wipe);
             p.compareLayout->setRowVisible(p.wipeYSlider, value.compare == tl::Compare::Wipe);
             p.compareLayout->setRowVisible(p.wipeRotationSlider, value.compare == tl::Compare::Wipe);
+            p.compareLayout->setRowVisible(p.wipeHandlesCheckBox, value.compare == tl::Compare::Wipe);
             p.compareLayout->setRowVisible(p.overlaySlider, value.compare == tl::Compare::Overlay);
             p.compareLayout->setRowVisible(
                 p.differenceGainSlider, value.compare == tl::Compare::Difference);

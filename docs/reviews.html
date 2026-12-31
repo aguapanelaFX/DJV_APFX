@@ -18,6 +18,7 @@
 <li><a href="building.html">Building from source</a></li>
 <li><a href="main-window.html">Main window</a></li>
 <li><a href="files.html">Files</a></li>
+<li><a href="formats.html">File formats</a></li>
 <li><a href="view.html">View</a></li>
 <li><a href="playback.html">Playback and frame control</a></li>
 <li><a href="timeline.html">Timeline</a></li>
@@ -30,6 +31,7 @@
 <li><a href="settings.html">Settings</a></li>
 <li><a href="automation.html">Automation</a></li>
 <li><a href="command-line.html">Command line</a></li>
+<li><a href="actions.html">Actions reference</a></li>
 <li><a href="python.html">Python</a></li>
 <li><a href="troubleshooting.html">Troubleshooting</a></li>
 </ul>
@@ -38,58 +40,48 @@
 <h1>Review</h1>
 <div class="toc">
 <ul>
-<li><a href="#building-a-review-make-a-the-primary-source">Building a review: make "A" the primary source</a></li>
+<li><a href="#building-a-review">Building a review</a></li>
+<li><a href="#drawing">Drawing</a></li>
 <li><a href="#markers">Markers</a></li>
 <li><a href="#import-and-export">Import and export</a></li>
 </ul>
 </div>
 <p><img src="assets/review-tool.svg" alt="Review tool"></p>
-<p>A <em>review</em> is a saved session. Instead of re-opening each file and rebuilding a comparison by hand, you can save the whole setup to a <code>.djvr</code> file and reopen it later in one step. A review stores:</p>
-<ul>
-<li>The open files, including any separate audio, the active layer, and each file's speed, current frame, and in/out range.</li>
-<li>The active tab (the <strong>A</strong> file) and the comparison setup: mode, <strong>B</strong> files, wipe, overlay, and the relative/absolute time mode.</li>
-<li>The viewport state: framing, pan, and zoom.</li>
-<li>Color and display state: OCIO, LUT, display, background, foreground, aspect ratio, and HUD.</li>
-<li>The interface: the open tool panels.</li>
-<li>The feedback: markers and drawings.</li>
-</ul>
-<p>Opening a review replaces the current session. File paths are stored relative to the <code>.djvr</code> when possible, so a review stays valid when moved together with its media; any files that cannot be found are reported in the <strong>Messages</strong> tool.</p>
-<p>A review written by a newer DJV than the one you are running is refused, with the reason given in the <strong>Messages</strong> tool, rather than opened in part. Anything else in a review that this version does not understand is left alone: it is kept as it stands when you save, so passing a session between different versions of DJV does not quietly strip it. The document itself is described in <a href="review-format.html">Review file format</a>.</p>
-<p>The window title shows the open review's name, with a trailing <code>*</code> while it has unsaved changes. <strong>Close Review</strong> closes the review and returns DJV to its empty startup state; if there are unsaved changes it prompts to save first, as does quitting the application. Closing the last open file does the same, since a review with no files has nothing left to be about; the files stay in <strong>Recent</strong> either way.</p>
-<p>While a saved review has unsaved changes, DJV keeps a periodic autosave backup. If the application does not exit cleanly, the next launch offers to recover those changes.</p>
-<h2 id="building-a-review-make-a-the-primary-source">Building a review: make "A" the primary source</h2>
-<p>A review can hold any number of files, but <strong>the "A" file is always the master</strong>. Set it to the source the review is <em>about</em> — the shot being reviewed — and use the "B" files for what you compare it against.</p>
-<p>This is not a stylistic preference: "A" drives playback and timing. The player is built from "A", so its duration, frame rate and audio govern the session; the timeline shows "A"; comparison times are resolved relative to it; and <strong>Fit to A</strong> scales the other sources to match it. A review whose "A" is a reference still plays, but every timing decision then follows the wrong source.</p>
-<p>How many "B" files you may add depends on the comparison mode:</p>
-<table>
-<thead><tr><th>Mode</th><th>"B" files</th></tr></thead>
-<tbody>
-<tr><td>A, B, Wipe, Overlay, Difference, Horizontal, Vertical</td><td>one</td></tr>
-<tr><td>Tile</td><td>any number</td></tr>
-</tbody>
-</table>
-<p>Selecting a second "B" in a single-buffer mode replaces the first, and switching from <strong>Tile</strong> to any other mode keeps only one "B". This is by design, and it is why reviews are saved with the mode: reopening a tiled review with four sources restores all of them, while the single-buffer modes restore one. In every mode "A" is restored exactly as it was saved.</p>
-<p>The recommended way to build a review:</p>
-<ol>
-<li>Open the primary source first, so it becomes "A".</li>
-<li>Open the sources to compare against, and mark them as "B".</li>
-<li>Choose the comparison mode — <strong>Tile</strong> if you need more than two sources.</li>
-<li>Save the review.</li>
-</ol>
-<p>Locations: <strong>Review</strong> menu</p>
-<p>Shortcuts:</p>
-<ul><li>Open review: <kbd>Ctrl+Alt+O</kbd></li><li>Save review: <kbd>Ctrl+Alt+S</kbd></li></ul>
+<p>A <em>review</em> is a saved session: the files, the comparison, and the feedback, in a <code>.djvr</code> file that reopens in one step. A review stores:</p>
+<ul><li>The open files, including any separate audio, the active layer, and each file's speed, current frame, and in/out range.</li><li>The active tab (the <strong>A</strong> file) and the comparison setup: mode, <strong>B</strong> files, wipe, overlay, and the relative/absolute time mode.</li><li>The viewport state: framing, pan, and zoom.</li><li>Color and display state: OCIO, LUT, display, background, foreground, aspect ratio, and HUD.</li><li>The interface: the open tool panels.</li><li>The feedback: markers and drawings.</li></ul>
+<p>Personal preferences, such as keyboard shortcuts, style, cache size, and the audio device, are not stored in a review.</p>
+<p><strong>Review &gt; Save</strong> (<kbd>Ctrl/Cmd+Alt+S</kbd>) and <strong>Review &gt; Save As (.djvr)</strong> write the session to a review; <strong>Review &gt; Open (.djvr)</strong> (<kbd>Ctrl/Cmd+Alt+O</kbd>) opens one, and <strong>Review &gt; Recent</strong> lists the last few. Opening a review replaces the current session. File paths are stored relative to the <code>.djvr</code> when possible, so a review can be moved together with its media; files that cannot be found are reported in the <strong>Messages</strong> tool.</p>
 <p>Reviews can also be opened from the command line:</p>
-<pre><code>djv session.djvr
-</code></pre>
-<p>Personal preferences — keyboard shortcuts, style, cache size, and the audio device — are deliberately <strong>not</strong> stored in a review, so opening one received from someone else does not reconfigure your installation.</p>
+<pre><code>djv session.djvr</code></pre>
+<p>A review written by a newer version of DJV is not opened. The file format is described in <a href="review-format.html">Review file format</a>.</p>
+<p>The window title shows the open review's name, with a trailing <code>*</code> while it has unsaved changes. <strong>Review &gt; Close</strong> closes the review and returns DJV to its startup state, prompting to save first if there are unsaved changes. Closing the last open file also closes the review.</p>
+<p>While a saved review has unsaved changes, DJV keeps an autosave backup. If the application does not exit cleanly, the next launch offers to recover them.</p>
+<p>Locations: <strong>Review</strong> menu, <strong>Review</strong> tool</p>
+<h2 id="building-a-review">Building a review</h2>
+<p>The <strong>A</strong> file is the primary source: playback, timing, and the timeline follow it. Make it the file the review is about, and use <strong>B</strong> files for what it is compared against:</p>
+<ol><li>Open the primary source first, so it becomes <strong>A</strong>.</li><li>Open the files to compare against, and mark them as <strong>B</strong>.</li><li>Choose the comparison mode: <strong>Tile</strong> for more than one <strong>B</strong> file.</li><li>Save the review.</li></ol>
+<p><strong>Tile</strong> is the only mode with more than one <strong>B</strong> file; in the other modes choosing a second <strong>B</strong> file replaces the first.</p>
+<h2 id="drawing">Drawing</h2>
+<p>The <strong>Drawing</strong> section of the <strong>Review</strong> tool draws on the current frame. A drawing belongs to the file it was made on: it is shown, and marked on the timeline, with that file, and closing a file removes its drawings.</p>
+<p>Selecting a tool turns drawing on, and clicking it again turns it off. The tools are the pen, line, arrow, rectangle, ellipse, text, eraser, and select; they are also in the <strong>Review</strong> menu. Hold <kbd>Shift</kbd> while dragging to keep lines and arrows to multiples of 45 degrees, rectangles square, and ellipses round; <strong>Review &gt; Square and Straight Shapes</strong> does the same without a key.</p>
+<p>On a touch screen a finger draws, and two fingers pan and zoom the view. With a pen, freehand strokes follow the pen pressure, and the eraser end of the pen erases. Drawings also show on the secondary window as they are made.</p>
+<p>Text is written where it is clicked: type, then press <kbd>Return</kbd> to keep it or <kbd>Escape</kbd> to discard it. Clicking elsewhere also keeps it. It is edited like a text field, with the arrow keys, <kbd>Home</kbd>, <kbd>End</kbd>, and <kbd>Shift</kbd> to select. While typing, letter keys go into the text instead of triggering shortcuts.</p>
+<p>The select tool picks a stroke: click it, and drag to move it. Lines, arrows, rectangles, and ellipses have a handle at each end to drag. While a stroke is selected, the color and sizes change it, <kbd>Delete</kbd> removes it, and a double click or <kbd>Return</kbd> edits text.</p>
+<p><img src="assets/review-handles.svg" alt="A selected arrow, with its frame and the handles at its two ends"></p>
+<p>The color, width, and text size apply to the next stroke and to the selected one. Sizes scale with the picture, so a stroke looks the same on a proxy and on the full resolution media. <strong>Review &gt; Undo Drawing</strong> (<kbd>Ctrl/Cmd+Z</kbd>) and <strong>Review &gt; Redo Drawing</strong> (<kbd>Ctrl/Cmd+Shift+Z</kbd>, or <kbd>Ctrl+Y</kbd> on Windows and Linux) undo and redo strokes, and <strong>Review &gt; Clear Drawing</strong> removes every stroke on the frame.</p>
+<p>Text is drawn on a background so it can be read over any picture. <strong>Review &gt; Text Background</strong> turns it off and on.</p>
+<p><strong>Review &gt; Onion Skin</strong> shows the drawings on the frames before and after, faded. The <strong>Review</strong> tool sets how many frames on either side, and whether they are the neighboring <strong>Frames</strong> or the nearest <strong>Drawings</strong>.</p>
+<p><img src="assets/review-onion-skin.svg" alt="Onion skin: the previous frame's arrow and text, faded, behind this frame's rectangle"></p>
+<p>To include the drawings in an export, turn on <strong>Burn in drawings</strong> in the <strong>Export</strong> tool. Drawings are signed with the <strong>Author</strong> from the settings, or the user name of the account when that is empty.</p>
+<p>Locations: <strong>Review</strong> menu, <strong>Review</strong> tool</p>
 <h2 id="markers">Markers</h2>
-<p>Feedback is written as <em>markers</em>: one list in the <strong>Review</strong> tool, each anchored to a frame or a span of frames, with a color, and text if it wants words. The add button makes a marker on the current frame and opens its text for writing in place; the in/out button makes one for the timeline in/out points. A marker needs no text &mdash; a bare marker is a flag. Clicking a marker goes to its frames, a span narrowing the timeline to itself on the way; double clicking it edits its text. The arrow keys browse the list the same way, <kbd>Return</kbd> edits the current marker, and <kbd>Delete</kbd> removes it.</p>
-<p>The markers draw on the timeline in their colors: a span as a band along the top of the ruler, a single frame as a tick.</p>
+<p>Feedback is written as <em>markers</em>, listed in the <strong>Review</strong> tool. Each marker is on a frame or a range of frames, with a color, and optionally a name and text. A marker belongs to the file it was made on: the <strong>Review</strong> tool and the timeline show the current file's markers, and closing a file removes its markers.</p>
+<ul><li><strong>Review &gt; Add Marker</strong> adds a marker on the current frame, and <strong>Review &gt; Add Range</strong> one for the timeline in/out points.</li><li><strong>Review &gt; Previous Marker</strong> and <strong>Review &gt; Next Marker</strong> (<kbd>Alt+Left</kbd> / <kbd>Alt+Right</kbd>) go from one to the next.</li><li>Click a marker to go to it, and double click to edit it. The arrow keys move through the list, <kbd>Return</kbd> edits, and <kbd>Delete</kbd> removes.</li><li>While editing, the marker's time and name can be changed as well as its text. A name is a short label, such as a scene number for a cut found by <strong>Timeline &gt; Detect Cuts</strong>.</li></ul>
+<p>Markers are drawn on the timeline in their colors.</p>
+<p>Locations: <strong>Review</strong> menu, <strong>Review</strong> tool</p>
 <h2 id="import-and-export">Import and export</h2>
-<p>Markers are standard OpenTimelineIO markers. <strong>Review/Import</strong> opens a <code>.otio</code> timeline as a review: it becomes the review's first file, and its markers &mdash; wherever they sit, on the stack, the tracks, or the clips &mdash; are copied into the feedback. <strong>Review/Export</strong> writes the review's markers into a <code>.otio</code>: a copy of the reviewed timeline when there is one, and a timeline with one clip referencing the media otherwise, with the markers at the timeline level and the text in each marker's comment. The file being imported is never modified.</p>
-<p>Markers and drawings record who made them, taken from your account name on the machine, so a session that has been passed around stays readable.</p>
-
+<p>Markers are standard OpenTimelineIO markers. <strong>Review &gt; Import</strong> opens a <code>.otio</code> timeline as a review, with its markers as the feedback. <strong>Review &gt; Export Markers (.otio)</strong> writes the current file's markers to a <code>.otio</code> file, with each marker's text in its comment.</p>
+<p>Locations: <strong>Review</strong> menu</p>
 </main>
 </body>
 </html>

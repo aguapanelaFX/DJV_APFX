@@ -3,8 +3,11 @@
 
 #include <djv/App/BottomToolBar.h>
 
+#include <djv/UI/Tooltips.h>
+
 #include <djv/App/App.h>
 #include <djv/App/AudioActions.h>
+#include <djv/App/ExportIndicator.h>
 #include <djv/App/FrameActions.h>
 #include <djv/App/PlaybackActions.h>
 #include <djv/App/ReviewActions.h>
@@ -14,6 +17,7 @@
 #include <djv/Models/AudioModel.h>
 #include <djv/Models/TimeUnitsModel.h>
 
+#include <tlRender/UI/ItemOptions.h>
 #include <tlRender/UI/PlaybackLoopWidget.h>
 #include <tlRender/UI/TimeEdit.h>
 #include <tlRender/UI/TimeLabel.h>
@@ -32,6 +36,7 @@
 #include <ftk/Core/Format.h>
 
 #include <algorithm>
+#include <cmath>
 
 namespace djv
 {
@@ -50,16 +55,30 @@ namespace djv
             std::shared_ptr<ftk::ShuttleWidget> playbackShuttle;
             std::shared_ptr<ftk::ShuttleWidget> frameShuttle;
             std::shared_ptr<tl::ui::TimeEdit> currentTimeEdit;
+            std::shared_ptr<ftk::Spacer> durationSpacer;
             std::shared_ptr<tl::ui::TimeLabel> durationLabel;
             std::shared_ptr<tl::ui::TimeUnitsWidget> timeUnitsWidget;
             std::shared_ptr<ftk::ToolButton> speedButton;
             std::shared_ptr<ui::SpeedPopup> speedPopup;
             std::shared_ptr<ftk::ToolButton> audioButton;
             std::shared_ptr<ui::AudioPopup> audioPopup;
+            std::shared_ptr<ExportIndicator> exportIndicator;
             std::shared_ptr<ui::StatusIndicator> indicator;
             std::shared_ptr<ftk::ToolBar> reviewToolBar;
+            std::shared_ptr<ftk::ToolBar> indicatorToolBar;
             std::shared_ptr<ftk::HorizontalLayout> groupsLayout;
             std::shared_ptr<ftk::HorizontalLayout> layout;
+            // Compact, in steps, where the width has no room for the
+            // whole bar: the shuttles and the indicator go first, then the
+            // time units, a preference set once, then the duration, which
+            // the ruler shows too, and last the speed, a control reached
+            // for in review; the transport, the frame buttons, the current
+            // time and the audio stay. The width the whole bar wants and
+            // what each step saves are remembered from when it was whole,
+            // so that going compact changes nothing it is measured by.
+            int compact = 0;
+            int fullWidth = 0;
+            int stepWidths[4] = { 0, 0, 0, 0 };
 
             // Whether media time means anything across the whole timeline,
             // which it only does when the timeline plays one media through.
@@ -73,6 +92,7 @@ namespace djv
             std::shared_ptr<ftk::Observer<tl::Loop> > loopObserver;
             std::shared_ptr<ftk::Observer<OTIO_NS::RationalTime> > currentTimeObserver;
             std::shared_ptr<ftk::Observer<OTIO_NS::TimeRange> > inOutRangeObserver;
+            std::shared_ptr<ftk::Observer<bool> > timeUnitsObserver;
             std::shared_ptr<ftk::Observer<float> > volumeObserver;
             std::shared_ptr<ftk::Observer<bool> > muteObserver;
         };
@@ -108,7 +128,7 @@ namespace djv
             ftk::setScreenshotTag(p.loopWidget, "Playback.Loop");
 
             p.playbackShuttle = ftk::ShuttleWidget::create(context);
-            p.playbackShuttle->setTooltip("Playback shuttle. Click and drag to change playback speed.");
+            p.playbackShuttle->setTooltip(ui::tooltip("Window/PlaybackShuttle"));
             ftk::setScreenshotTag(p.playbackShuttle, "Playback.PlaybackShuttle");
 
             actions = frameActions->getActions();
@@ -124,26 +144,25 @@ namespace djv
             p.buttons["NextReview"] = ftk::ToolButton::create(context, actions["NextFrame"]);
 
             p.frameShuttle = ftk::ShuttleWidget::create(context);
-            p.frameShuttle->setTooltip("Frame shuttle. Click and drag to change the current frame.");
+            p.frameShuttle->setTooltip(ui::tooltip("Window/FrameShuttle"));
             ftk::setScreenshotTag(p.frameShuttle, "Playback.FrameShuttle");
 
             auto timeUnitsModel = app->getTimeUnitsModel();
             p.currentTimeEdit = tl::ui::TimeEdit::create(context, timeUnitsModel);
-            p.currentTimeEdit->setTooltip("Current time.");
+            p.currentTimeEdit->setTooltip(ui::tooltip("Window/CurrentTime"));
             ftk::setScreenshotTag(p.currentTimeEdit, "Playback.CurrentFrame");
 
             p.durationLabel = tl::ui::TimeLabel::create(context, timeUnitsModel);
             p.durationLabel->setMarginRole(ftk::SizeRole::MarginSmall);
-            p.durationLabel->setTooltip("Duration of the timeline or the in/out range if set.");
             ftk::setScreenshotTag(p.durationLabel, "Playback.Duration");
 
             p.timeUnitsWidget = tl::ui::TimeUnitsWidget::create(context, timeUnitsModel);
-            p.timeUnitsWidget->setTooltip("Time units.");
+            p.timeUnitsWidget->setTooltip(ui::tooltip("Window/TimeUnits"));
             ftk::setScreenshotTag(p.timeUnitsWidget, "Playback.TimeUnits");
 
             p.speedButton = ftk::ToolButton::create(context);
             p.speedButton->setPopupIcon(true);
-            p.speedButton->setTooltip("Playback speed.");
+            p.speedButton->setTooltip(ui::tooltip("Window/Speed"));
             ftk::setScreenshotTag(p.speedButton, "Playback.Speed");
 
             // The volume is the button's text rather than a label beside it:
@@ -153,14 +172,16 @@ namespace djv
             p.audioButton->setIcon("Volume");
             p.audioButton->setFont(ftk::FontType::Mono);
             p.audioButton->setPopupIcon(true);
-            p.audioButton->setTooltip("Audio volume and controls.");
+            p.audioButton->setTooltip(ui::tooltip("Window/AudioButton"));
 
+            p.exportIndicator = ExportIndicator::create(context, app);
+            ftk::setScreenshotTag(p.exportIndicator, "Status.Export");
             p.indicator = app->createIndicator();
 
             p.layout = ftk::HorizontalLayout::create(context);
 
             _setWidget(p.layout);
-            p.layout->setMarginRole(ftk::SizeRole::MarginSmall);
+            p.layout->setMargins(ftk::RowMargins(ftk::SizeRole::MarginSmall, ftk::SizeRole::MarginInside));
             p.layout->setSpacingRole(ftk::SizeRole::SpacingSmall);
             // Grouped like the top tool bar, with dividers.
             auto hLayout = ftk::HorizontalLayout::create(context, p.layout);
@@ -198,6 +219,11 @@ namespace djv
             time->setSpacingRole(ftk::SizeRole::None);
             ftk::setScreenshotTag(time, "Playback.TimeControls");
             time->addWidget(p.currentTimeEdit);
+            // Set off from the current time's buttons, which the duration is
+            // not a part of.
+            p.durationSpacer = ftk::Spacer::create(context, ftk::Orientation::Horizontal);
+            p.durationSpacer->setSpacingRole(ftk::SizeRole::SpacingSmall);
+            time->addWidget(p.durationSpacer);
             time->addWidget(p.durationLabel);
             time->addWidget(p.timeUnitsWidget);
             time->addWidget(p.speedButton);
@@ -207,9 +233,10 @@ namespace djv
             audio->setSpacingRole(ftk::SizeRole::None);
             audio->addWidget(p.audioButton);
             ftk::Divider::create(context, ftk::Orientation::Horizontal, p.layout);
-            auto indicator = ftk::ToolBar::create(context, ftk::Orientation::Horizontal, p.layout);
-            indicator->setSpacingRole(ftk::SizeRole::None);
-            indicator->addWidget(p.indicator);
+            p.indicatorToolBar = ftk::ToolBar::create(context, ftk::Orientation::Horizontal, p.layout);
+            p.indicatorToolBar->setSpacingRole(ftk::SizeRole::None);
+            p.indicatorToolBar->addWidget(p.exportIndicator);
+            p.indicatorToolBar->addWidget(p.indicator);
 
             p.loopWidget->setCallback(
                 [this](tl::Loop value)
@@ -314,6 +341,14 @@ namespace djv
                     _playerUpdate(value);
                 });
 
+            // The duration's tooltip has a time in it.
+            p.timeUnitsObserver = ftk::Observer<bool>::create(
+                timeUnitsModel->observeTimeUnitsChanged(),
+                [this](bool)
+                {
+                    _durationUpdate();
+                });
+
             p.speedObserver2 = ftk::Observer<double>::create(
                 p.speedModel->observeValue(),
                 [this](double value)
@@ -331,7 +366,7 @@ namespace djv
                 {
                     FTK_P();
                     p.audioButton->setText(ftk::Format("{0}%").
-                        arg(static_cast<int>(value * 100.F), 3));
+                        arg(static_cast<int>(std::round(value * 100.F)), 3));
                 });
 
             p.muteObserver = ftk::Observer<bool>::create(
@@ -362,6 +397,58 @@ namespace djv
             auto out = std::shared_ptr<BottomToolBar>(new BottomToolBar);
             out->_init(context, app, playbackActions, frameActions, reviewActions, audioActions, parent);
             return out;
+        }
+
+        void BottomToolBar::setGeometry(const ftk::Box2I& value)
+        {
+            FTK_P();
+            int compact = 0;
+            if (p.fullWidth > 0)
+            {
+                int need = p.fullWidth;
+                while (compact < 4 && value.w() < need)
+                {
+                    need -= p.stepWidths[compact];
+                    ++compact;
+                }
+            }
+            if (compact != p.compact)
+            {
+                p.compact = compact;
+                p.playbackShuttle->setVisible(compact < 1);
+                p.frameShuttle->setVisible(compact < 1);
+                p.indicatorToolBar->setVisible(compact < 1);
+                p.timeUnitsWidget->setVisible(compact < 2);
+                p.durationSpacer->setVisible(compact < 3);
+                p.durationLabel->setVisible(compact < 3);
+                p.speedButton->setVisible(compact < 4);
+                ftk::updateDividers(p.layout);
+            }
+            IContainer::setGeometry(value);
+        }
+
+        void BottomToolBar::sizeHintEvent(const ftk::SizeHintEvent& event)
+        {
+            FTK_P();
+            IContainer::sizeHintEvent(event);
+            if (0 == p.compact)
+            {
+                p.fullWidth = p.layout->getSizeHint().w;
+                p.stepWidths[0] =
+                    p.playbackShuttle->getSizeHint().w +
+                    p.frameShuttle->getSizeHint().w +
+                    p.indicatorToolBar->getSizeHint().w;
+                p.stepWidths[1] = p.timeUnitsWidget->getSizeHint().w;
+                p.stepWidths[2] =
+                    p.durationSpacer->getSizeHint().w +
+                    p.durationLabel->getSizeHint().w;
+                p.stepWidths[3] = p.speedButton->getSizeHint().w;
+            }
+        }
+
+        void BottomToolBar::setExportFinishedCallback(const std::function<void(const std::string&)>& value)
+        {
+            _p->exportIndicator->setFinishedCallback(value);
         }
 
         void BottomToolBar::focusCurrentFrame()
@@ -396,6 +483,37 @@ namespace djv
                 }
             }
             return out;
+        }
+
+        void BottomToolBar::_durationUpdate()
+        {
+            FTK_P();
+            std::optional<OTIO_NS::RationalTime> duration;
+            std::optional<ftk::Color4F> color;
+            std::string tooltip = ui::tooltip("Window/Duration");
+            if (p.player)
+            {
+                const OTIO_NS::TimeRange& range = p.player->getInOutRange();
+                const OTIO_NS::TimeRange& timeRange = p.player->getTimeRange();
+                duration = _mediaDuration(range);
+                if (!tl::compareExact(range, timeRange))
+                {
+                    // A tint of the color the timeline marks the range
+                    // with, light enough for the text to keep its own.
+                    color = tl::ui::getInOutColor();
+                    color->a = .4F;
+                    const auto& timeUnitsModel =
+                        p.durationLabel->getTimeUnitsModel();
+                    tooltip = ftk::Format(ui::tooltip("Window/InOutDuration")).
+                        arg(tl::timeToText(
+                            _mediaDuration(timeRange),
+                            timeUnitsModel->getTimeUnits(),
+                            timeUnitsModel->isDropFrame()));
+                }
+            }
+            p.durationLabel->setValue(duration);
+            p.durationLabel->setBackgroundColor(color);
+            p.durationLabel->setTooltip(tooltip);
         }
 
         void BottomToolBar::_playerUpdate(const std::shared_ptr<tl::Player>& value)
@@ -454,6 +572,9 @@ namespace djv
                         };
                 }
                 p.currentTimeEdit->setTimeMap(timeMap);
+                // Wide enough for the last frame from the start, rather
+                // than growing as playback crosses a digit (#959).
+                p.currentTimeEdit->setRange(p.player->getTimeRange());
 
                 p.speedObserver = ftk::Observer<double>::create(
                     p.player->observeSpeed(),
@@ -489,16 +610,17 @@ namespace djv
 
                 p.inOutRangeObserver = ftk::Observer<OTIO_NS::TimeRange>::create(
                     p.player->observeInOutRange(),
-                    [this](const OTIO_NS::TimeRange& value)
+                    [this](const OTIO_NS::TimeRange&)
                     {
-                        _p->durationLabel->setValue(_mediaDuration(value));
+                        _durationUpdate();
                     });
             }
             else
             {
                 p.loopWidget->setLoop(tl::Loop::Loop);
                 p.currentTimeEdit->setValue(std::nullopt);
-                p.durationLabel->setValue(std::nullopt);
+                p.currentTimeEdit->setRange(std::nullopt);
+                _durationUpdate();
                 p.speedModel->setValue(0.0);
                 p.speedButton->setText(ftk::Format("{0}").arg(0.0, 2));
 

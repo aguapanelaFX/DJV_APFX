@@ -9,10 +9,33 @@
 
 #include <ftk/Core/Format.h>
 
+#include <sstream>
+
 namespace djv
 {
     namespace app
     {
+        namespace
+        {
+            // A command's doc is one line: the line breaks of a tooltip
+            // would split it in the command list.
+            std::string oneLine(const std::string& value)
+            {
+                std::istringstream ss(value);
+                std::string out;
+                std::string word;
+                while (ss >> word)
+                {
+                    if (!out.empty())
+                    {
+                        out += ' ';
+                    }
+                    out += word;
+                }
+                return out;
+            }
+        }
+
         struct IActions::Private
         {
             std::shared_ptr<models::SettingsModel> settingsModel;
@@ -63,11 +86,27 @@ namespace djv
             const std::string& doc,
             const models::CommandFunc& func)
         {
+            _addCommand(name, doc, std::string(), func);
+        }
+
+        void IActions::_addCommand(
+            const std::string& name,
+            const std::string& doc,
+            const std::string& arguments,
+            const models::CommandFunc& func)
+        {
             FTK_P();
             const std::string commandName = ftk::Format("{0}/{1}").arg(_name).arg(name);
-            p.commandsModel->add(commandName, doc, func);
+            p.commandsModel->add(
+                commandName,
+                oneLine(arguments.empty() ? doc : doc + " " + arguments),
+                func);
             p.commands.push_back(commandName);
             _tooltips[name] = doc;
+            if (!arguments.empty())
+            {
+                _arguments[name] = arguments;
+            }
         }
 
         void IActions::_addCheckCommand(
@@ -75,9 +114,18 @@ namespace djv
             const std::string& doc,
             const models::CommandFunc& func)
         {
+            _addCheckCommand(name, doc, std::string(), func);
+        }
+
+        void IActions::_addCheckCommand(
+            const std::string& name,
+            const std::string& doc,
+            const std::string& arguments,
+            const models::CommandFunc& func)
+        {
             FTK_P();
             const std::string commandName = ftk::Format("{0}/{1}").arg(_name).arg(name);
-            std::string commandDoc = doc;
+            std::string commandDoc = oneLine(arguments.empty() ? doc : doc + " " + arguments);
             if (!commandDoc.empty() && '.' == commandDoc.back())
             {
                 commandDoc.pop_back();
@@ -86,6 +134,10 @@ namespace djv
             p.commandsModel->add(commandName, commandDoc, func);
             p.commands.push_back(commandName);
             _tooltips[name] = doc;
+            if (!arguments.empty())
+            {
+                _arguments[name] = arguments;
+            }
         }
 
         std::function<void(void)> IActions::_command(const std::string& name)
@@ -102,37 +154,38 @@ namespace djv
             };
         }
 
-        void IActions::_addShortcut(
-            const std::string& name,
-            const ftk::KeyShortcut& primary,
-            const ftk::KeyShortcut& secondary)
+        void IActions::_addShortcut(const std::string& name)
         {
             // Without an action there is no name to take, and the shortcut
             // would be listed under the key instead -- which reads like a
             // label without being one.
             const auto i = _actions.find(name);
             FTK_ASSERT(i != _actions.end());
-            _addShortcut(
-                name,
-                i != _actions.end() ? i->second->getText() : name,
-                primary,
-                secondary);
+            _addShortcut(name, i != _actions.end() ? i->second->getText() : name);
+        }
+
+        void IActions::_addShortcut(
+            const std::string& name,
+            const std::string& label)
+        {
+            FTK_P();
+            const std::string fullName = ftk::Format("{0}/{1}").arg(_name).arg(name);
+            const models::Shortcut defaults = models::getDefaultShortcut(fullName);
+            p.settingsModel->addShortcuts(
+            {
+                models::Shortcut(fullName, label, defaults.primary, defaults.secondary)
+            });
         }
 
         void IActions::_addShortcut(
             const std::string& name,
             const std::string& label,
-            const ftk::KeyShortcut& primary,
-            const ftk::KeyShortcut& secondary)
+            const ftk::KeyShortcut& primary)
         {
             FTK_P();
             p.settingsModel->addShortcuts(
             {
-                models::Shortcut(
-                    ftk::Format("{0}/{1}").arg(_name).arg(name),
-                    label,
-                    primary,
-                    secondary)
+                models::Shortcut(ftk::Format("{0}/{1}").arg(_name).arg(name), label, primary)
             });
         }
 
@@ -150,9 +203,19 @@ namespace djv
             };
         }
 
+        const std::string& IActions::getName() const
+        {
+            return _name;
+        }
+
         const std::map<std::string, std::shared_ptr<ftk::Action> >& IActions::getActions() const
         {
             return _actions;
+        }
+
+        const std::map<std::string, std::string>& IActions::getArguments() const
+        {
+            return _arguments;
         }
 
         void IActions::_shortcutsUpdate(const models::ShortcutsSettings& value)

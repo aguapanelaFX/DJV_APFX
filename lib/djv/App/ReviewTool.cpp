@@ -3,6 +3,8 @@
 
 #include <djv/App/ReviewTool.h>
 
+#include <djv/UI/Tooltips.h>
+
 #include <djv/App/App.h>
 #include <djv/App/MainWindow.h>
 #include <djv/App/ReviewActions.h>
@@ -15,19 +17,26 @@
 #include <tlRender/Timeline/Player.h>
 
 #include <ftk/UI/Bellows.h>
+#include <ftk/UI/CheckBox.h>
 #include <ftk/UI/ColorDot.h>
 #include <ftk/UI/ColorSwatch.h>
+#include <ftk/UI/ComboBox.h>
 #include <ftk/UI/DialogSystem.h>
-#include <ftk/UI/Divider.h>
 #include <ftk/UI/FloatEditSlider.h>
+#include <ftk/UI/FormLayout.h>
+#include <ftk/UI/IntEdit.h>
+#include <ftk/UI/IntEditSlider.h>
 #include <ftk/UI/IWindow.h>
 #include <ftk/UI/ItemButton.h>
 #include <ftk/UI/ItemButtonList.h>
 #include <ftk/UI/Label.h>
+#include <ftk/UI/LineEdit.h>
 #include <ftk/UI/RowLayout.h>
 #include <ftk/UI/ScreenshotTag.h>
 #include <ftk/UI/ScrollWidget.h>
 #include <ftk/UI/TextEdit.h>
+
+#include <tlRender/UI/TimeEdit.h>
 #include <ftk/UI/ToolBar.h>
 #include <ftk/UI/PushButton.h>
 #include <ftk/UI/ToolButton.h>
@@ -39,6 +48,7 @@
 #include <algorithm>
 #include <ctime>
 #include <stdexcept>
+#include <cmath>
 
 namespace djv
 {
@@ -108,39 +118,20 @@ namespace djv
             //! as the frames you will see, not as a half-open interval.
             std::string formatRange(
                 const OTIO_NS::TimeRange& range,
-                tl::TimeUnits units,
-                bool dropFrame)
+                const tl::TimeUnitsModel& model)
             {
                 if (isSingleFrame(range))
                 {
-                    return tl::timeToText(range.start_time(), units, dropFrame);
+                    return model.getLabel(range.start_time());
                 }
                 // Frame numbers read as one token; the longer forms need
                 // the space.
                 const char* separator =
-                    tl::TimeUnits::Frames == units ? "-" : " - ";
+                    tl::TimeUnits::Frames == model.getTimeUnits() ? "-" : " - ";
                 return
-                    tl::timeToText(range.start_time(), units, dropFrame) +
+                    model.getLabel(range.start_time()) +
                     separator +
-                    tl::timeToText(range.end_time_inclusive(), units, dropFrame);
-            }
-
-            //! The title a marker's row shows: the name where there is one,
-            //! its frames otherwise, and what it is about failing both.
-            std::string markerTitle(
-                const models::ReviewMarker& marker,
-                tl::TimeUnits units,
-                bool dropFrame)
-            {
-                if (!marker.name.empty())
-                {
-                    return marker.name;
-                }
-                if (marker.range.has_value())
-                {
-                    return formatRange(*marker.range, units, dropFrame);
-                }
-                return "No frame";
+                    model.getLabel(range.end_time_inclusive());
             }
 
             //! Whether the marker speaks about the frame being shown.
@@ -211,12 +202,24 @@ namespace djv
             std::vector<models::ReviewMarker> markers;
 
             std::shared_ptr<ftk::ColorSwatch> colorSwatch;
+            std::shared_ptr<ftk::ToolButton> selectButton;
             std::shared_ptr<ftk::ToolButton> penButton;
+            std::shared_ptr<ftk::ToolButton> lineButton;
+            std::shared_ptr<ftk::ToolButton> arrowButton;
+            std::shared_ptr<ftk::ToolButton> rectangleButton;
+            std::shared_ptr<ftk::ToolButton> ellipseButton;
+            std::shared_ptr<ftk::ToolButton> textButton;
             std::shared_ptr<ftk::ToolButton> eraserButton;
-            std::shared_ptr<ftk::FloatEditSlider> sizeSlider;
+            std::shared_ptr<ftk::IntEditSlider> sizeSlider;
+            std::shared_ptr<ftk::IntEditSlider> textSizeSlider;
+            std::shared_ptr<ftk::CheckBox> onionSkinCheckBox;
+            std::shared_ptr<ftk::IntEdit> onionSkinFramesEdit;
+            std::shared_ptr<ftk::ComboBox> onionSkinModeComboBox;
+            std::shared_ptr<ftk::CheckBox> constrainCheckBox;
+            std::shared_ptr<ftk::CheckBox> textBackgroundCheckBox;
             std::shared_ptr<ftk::ToolButton> undoButton;
             std::shared_ptr<ftk::ToolButton> redoButton;
-            std::shared_ptr<ftk::PushButton> clearDrawingButton;
+            std::shared_ptr<ftk::ToolButton> clearDrawingButton;
 
             std::map<std::string, std::shared_ptr<ftk::Bellows> > bellows;
 
@@ -225,7 +228,15 @@ namespace djv
             //! The live in-place editor and its item, for the commit to read
             //! and the scroll to find.
             std::shared_ptr<ftk::TextEdit> editEdit;
+            std::shared_ptr<tl::ui::TimeEdit> editStart;
+            std::shared_ptr<tl::ui::TimeEdit> editEnd;
+            std::shared_ptr<ftk::LineEdit> editName;
             std::shared_ptr<ftk::ItemButton> editItem;
+            //! The field of the edit that last had the focus, for a rebuild
+            //! to give it back to: the text, the start (or frame), or the
+            //! end.
+            enum class EditField { Text, Start, End, Name };
+            EditField editField = EditField::Text;
             //! Scroll the edited item into view on the next layout, when the
             //! rebuilt list has a geometry to scroll to.
             bool scrollToEdit = false;
@@ -236,11 +247,16 @@ namespace djv
             //! tick: the loss is reported from inside the editor, and the
             //! commit rebuilds the list that owns it.
             std::shared_ptr<ftk::Timer> commitTimer;
+            //! A rebuild from a time edit waits for the next tick: the
+            //! edit's own widgets are on the stack, a field in its key
+            //! event or an arrow in its tick, and would be destroyed under
+            //! it. The edit updates in place until then.
+            bool editTimeActive = false;
+            std::shared_ptr<ftk::Timer> rebuildTimer;
             std::vector<std::shared_ptr<ftk::Observer<std::string> > > tooltipObservers;
 
             std::optional<OTIO_NS::RationalTime> currentTime;
-            tl::TimeUnits timeUnits = tl::TimeUnits::Timecode;
-            bool dropFrame = false;
+            std::shared_ptr<models::TimeUnitsModel> timeUnitsModel;
 
             std::shared_ptr<tl::Player> player;
             std::optional<OTIO_NS::TimeRange> inOutRange;
@@ -254,6 +270,12 @@ namespace djv
             std::shared_ptr<ftk::Observer<bool> > enabledObserver;
             std::shared_ptr<ftk::Observer<ftk::Color4F> > colorObserver;
             std::shared_ptr<ftk::Observer<float> > sizeObserver;
+            std::shared_ptr<ftk::Observer<float> > textSizeObserver;
+            std::shared_ptr<ftk::Observer<bool> > onionSkinObserver;
+            std::shared_ptr<ftk::Observer<int> > onionSkinFramesObserver;
+            std::shared_ptr<ftk::Observer<models::OnionSkinMode> > onionSkinModeObserver;
+            std::shared_ptr<ftk::Observer<bool> > constrainObserver;
+            std::shared_ptr<ftk::Observer<bool> > textBackgroundObserver;
             std::shared_ptr<ftk::Observer<bool> > hasUndoObserver;
             std::shared_ptr<ftk::Observer<bool> > hasRedoObserver;
         };
@@ -274,6 +296,10 @@ namespace djv
                 parent);
             FTK_P();
 
+            // The marker times are written through it, and the markers
+            // observer below builds the list as it is made: set before it.
+            p.timeUnitsModel = app->getTimeUnitsModel();
+
             // Markers. The list is the bellows content with no margin, so the
             // items run edge to edge.
             // The add buttons live in the bellows title row, so the list
@@ -289,7 +315,7 @@ namespace djv
             p.deleteButton = ftk::ToolButton::create(context);
             p.deleteButton->setIcon("Remove");
             p.deleteButton->setTooltip(
-                "Delete the selected or active marker.");
+                ui::tooltip("Review/DeleteMarker"));
             p.deleteButton->setEnabled(false);
             // The delete takes the key focus like any button. Taking it
             // puts down the row focus, and the target falls back to the
@@ -306,8 +332,11 @@ namespace djv
             // arrows move, and rows that do not take the focus themselves.
             // The current item outlives the focus leaving, so the delete
             // button always has its target.
+            // Each marker a card of its own, apart from the others: a note,
+            // not a row in a table.
             p.markerListLayout = ftk::ItemButtonList::create(context);
-            p.markerListLayout->setSpacingRole(ftk::SizeRole::None);
+            p.markerListLayout->setMarginRole(ftk::SizeRole::MarginSmall);
+            p.markerListLayout->setSpacingRole(ftk::SizeRole::SpacingSmall);
 
             // Drawing.
             auto drawingWidget = ftk::VerticalLayout::create(context);
@@ -326,12 +355,16 @@ namespace djv
             // set the row height, and a filled swatch reads as a rectangle.
             p.colorSwatch->setVAlign(ftk::VAlign::Center);
             p.colorSwatch->setColor(drawModel->getColor());
-            p.colorSwatch->setTooltip("The stroke colour.");
+            p.colorSwatch->setTooltip(ui::tooltip("Review/StrokeColor"));
 
             // Grouped by space, like the main tool bars: the draw tools, the
             // history, and the clear.
             auto drawToolBar = ftk::ToolBar::create(context, ftk::Orientation::Horizontal, toolLayout);
             drawToolBar->setSpacingRole(ftk::SizeRole::None);
+            p.selectButton = ftk::ToolButton::create(context);
+            drawToolBar->addWidget(p.selectButton);
+            p.selectButton->setIcon("DrawSelect");
+
             p.penButton = ftk::ToolButton::create(context);
             drawToolBar->addWidget(p.penButton);
             p.penButton->setIcon("DrawTool");
@@ -340,40 +373,99 @@ namespace djv
             // the model observer had just set. The model stays the only source
             // of truth and the observer drives the highlight.
 
+            p.lineButton = ftk::ToolButton::create(context);
+            drawToolBar->addWidget(p.lineButton);
+            p.lineButton->setIcon("DrawLine");
+
+            p.arrowButton = ftk::ToolButton::create(context);
+            drawToolBar->addWidget(p.arrowButton);
+            p.arrowButton->setIcon("DrawArrow");
+
+            p.rectangleButton = ftk::ToolButton::create(context);
+            drawToolBar->addWidget(p.rectangleButton);
+            p.rectangleButton->setIcon("DrawRectangle");
+
+            p.ellipseButton = ftk::ToolButton::create(context);
+            drawToolBar->addWidget(p.ellipseButton);
+            p.ellipseButton->setIcon("DrawEllipse");
+
+            p.textButton = ftk::ToolButton::create(context);
+            drawToolBar->addWidget(p.textButton);
+            p.textButton->setIcon("DrawText");
+
             p.eraserButton = ftk::ToolButton::create(context);
             drawToolBar->addWidget(p.eraserButton);
             p.eraserButton->setIcon("Eraser");
 
-            toolLayout->addSpacer(ftk::SizeRole::None, ftk::Stretch::Expanding);
-
-            auto historyToolBar = ftk::ToolBar::create(context, ftk::Orientation::Horizontal, toolLayout);
-            historyToolBar->setSpacingRole(ftk::SizeRole::None);
-            p.undoButton = ftk::ToolButton::create(context);
-            historyToolBar->addWidget(p.undoButton);
+            // The history and the clear go in the section's title row, as
+            // the markers' buttons do, which keeps the tool row to the
+            // tools.
+            auto drawingToolLayout = ftk::HorizontalLayout::create(context);
+            drawingToolLayout->setSpacingRole(ftk::SizeRole::None);
+            p.undoButton = ftk::ToolButton::create(context, drawingToolLayout);
             p.undoButton->setIcon("Undo");
-
-            p.redoButton = ftk::ToolButton::create(context);
-            historyToolBar->addWidget(p.redoButton);
+            p.redoButton = ftk::ToolButton::create(context, drawingToolLayout);
             p.redoButton->setIcon("Redo");
+            p.clearDrawingButton = ftk::ToolButton::create(context, drawingToolLayout);
+            p.clearDrawingButton->setIcon("Remove");
 
-            // A push button: with no group behind it, a flat button with
-            // only text reads as a label.
-            p.clearDrawingButton = ftk::PushButton::create(context, "Clear", toolLayout);
-
-            auto sizeLayout = ftk::HorizontalLayout::create(context, drawingWidget);
+            // The two sizes in a form, so their labels line up.
+            auto sizeLayout = ftk::FormLayout::create(context, drawingWidget);
             sizeLayout->setSpacingRole(ftk::SizeRole::SpacingSmall);
-            auto sizeLabel = ftk::Label::create(context, "Size:", sizeLayout);
-            sizeLabel->setVAlign(ftk::VAlign::Center);
-            p.sizeSlider = ftk::FloatEditSlider::create(context, sizeLayout);
-            p.sizeSlider->setRange(1.F, 50.F);
-            p.sizeSlider->setValue(drawModel->getSize());
-            p.sizeSlider->setTooltip("The stroke width, in source pixels.");
+            // Whole pixels: the sizes are pixels on an HD picture, where a
+            // fraction is nothing anyone can see.
+            p.sizeSlider = ftk::IntEditSlider::create(context);
+            p.sizeSlider->setRange(1, 50);
+            p.sizeSlider->setValue(static_cast<int>(std::round(drawModel->getSize())));
+            p.sizeSlider->setTooltip(ui::tooltip("Review/StrokeWidth"));
+            sizeLayout->addRow("Width:", p.sizeSlider);
+            p.textSizeSlider = ftk::IntEditSlider::create(context);
+            p.textSizeSlider->setRange(8, 400);
+            p.textSizeSlider->setValue(static_cast<int>(std::round(drawModel->getTextSize())));
+            p.textSizeSlider->setTooltip(
+                ui::tooltip("Review/TextSize"));
+            sizeLayout->addRow("Text size:", p.textSizeSlider);
+
+            p.textBackgroundCheckBox = ftk::CheckBox::create(context, "Text background", drawingWidget);
+            p.textBackgroundCheckBox->setChecked(drawModel->isTextBackground());
+            ftk::setScreenshotTag(p.textBackgroundCheckBox, "Review.TextBackground");
+
+            // The onion skin, and how many frames on either side it shows:
+            // frames, or the nearest frames with drawings.
+            auto onionSkinLayout = ftk::HorizontalLayout::create(context, drawingWidget);
+            onionSkinLayout->setSpacingRole(ftk::SizeRole::SpacingSmall);
+            p.onionSkinCheckBox = ftk::CheckBox::create(context, "Onion skin", onionSkinLayout);
+            p.onionSkinCheckBox->setChecked(drawModel->isOnionSkin());
+            p.onionSkinFramesEdit = ftk::IntEdit::create(context, onionSkinLayout);
+            p.onionSkinFramesEdit->setRange(1, models::onionSkinFramesMax);
+            p.onionSkinFramesEdit->setValue(drawModel->getOnionSkinFrames());
+            p.onionSkinFramesEdit->setTooltip(
+                ui::tooltip("Review/OnionSkinFrames"));
+            p.onionSkinModeComboBox = ftk::ComboBox::create(
+                context,
+                models::getOnionSkinModeLabels(),
+                onionSkinLayout);
+            p.onionSkinModeComboBox->setCurrentIndex(static_cast<int>(drawModel->getOnionSkinMode()));
+            p.onionSkinModeComboBox->setTooltip(
+                ui::tooltip("Review/OnionSkinMode"));
+            p.constrainCheckBox = ftk::CheckBox::create(context, "Constrain shapes", drawingWidget);
+            p.constrainCheckBox->setChecked(drawModel->isConstrain());
+            ftk::setScreenshotTag(p.constrainCheckBox, "Review.Constrain");
 
             ftk::setScreenshotTag(p.addNoteButton, "Review.AddNote");
             ftk::setScreenshotTag(p.addRangeButton, "Review.AddRange");
             ftk::setScreenshotTag(p.deleteButton, "Review.Delete");
+            ftk::setScreenshotTag(p.selectButton, "Review.Select");
             ftk::setScreenshotTag(p.penButton, "Review.Pen");
+            ftk::setScreenshotTag(p.lineButton, "Review.Line");
+            ftk::setScreenshotTag(p.arrowButton, "Review.Arrow");
+            ftk::setScreenshotTag(p.rectangleButton, "Review.Rectangle");
+            ftk::setScreenshotTag(p.ellipseButton, "Review.Ellipse");
+            ftk::setScreenshotTag(p.textButton, "Review.Text");
             ftk::setScreenshotTag(p.eraserButton, "Review.Eraser");
+            ftk::setScreenshotTag(p.onionSkinCheckBox, "Review.OnionSkin");
+            ftk::setScreenshotTag(p.onionSkinFramesEdit, "Review.OnionSkinFrames");
+            ftk::setScreenshotTag(p.onionSkinModeComboBox, "Review.OnionSkinMode");
             ftk::setScreenshotTag(p.undoButton, "Review.Undo");
             ftk::setScreenshotTag(p.redoButton, "Review.Redo");
             ftk::setScreenshotTag(p.clearDrawingButton, "Review.ClearDrawing");
@@ -382,6 +474,7 @@ namespace djv
             layout->setSpacingRole(ftk::SizeRole::Border);
             p.bellows["Drawing"] = ftk::Bellows::create(context, "Drawing", layout);
             p.bellows["Drawing"]->setWidget(drawingWidget);
+            p.bellows["Drawing"]->setToolWidget(drawingToolLayout);
             p.bellows["Drawing"]->setOpen(true);
             p.bellows["Markers"] = ftk::Bellows::create(context, "Markers", layout);
             p.bellows["Markers"]->setWidget(p.markerListLayout);
@@ -412,13 +505,23 @@ namespace djv
             };
             bindTooltip(p.addNoteButton, reviewActions.at("AddNote"));
             bindTooltip(p.addRangeButton, reviewActions.at("AddRange"));
+            bindTooltip(p.selectButton, reviewActions.at("Select"));
             bindTooltip(p.penButton, reviewActions.at("Draw"));
+            bindTooltip(p.lineButton, reviewActions.at("Line"));
+            bindTooltip(p.arrowButton, reviewActions.at("Arrow"));
+            bindTooltip(p.rectangleButton, reviewActions.at("Rectangle"));
+            bindTooltip(p.ellipseButton, reviewActions.at("Ellipse"));
+            bindTooltip(p.textButton, reviewActions.at("Text"));
             bindTooltip(p.eraserButton, reviewActions.at("Erase"));
+            bindTooltip(p.onionSkinCheckBox, reviewActions.at("OnionSkin"));
+            bindTooltip(p.constrainCheckBox, reviewActions.at("Constrain"));
+            bindTooltip(p.textBackgroundCheckBox, reviewActions.at("TextBackground"));
             bindTooltip(p.undoButton, reviewActions.at("Undo"));
             bindTooltip(p.redoButton, reviewActions.at("Redo"));
             bindTooltip(p.clearDrawingButton, reviewActions.at("ClearDrawing"));
 
             p.commitTimer = ftk::Timer::create(context);
+            p.rebuildTimer = ftk::Timer::create(context);
 
             p.colorSwatch->setCallback(
                 [appWeak](const ftk::Color4F& value)
@@ -443,13 +546,75 @@ namespace djv
                     drawModel->setEnabled(!active);
                 }
             };
+            p.selectButton->setClickedCallback(
+                [toolClicked] { toolClicked(models::DrawTool::Select); });
             p.penButton->setClickedCallback(
                 [toolClicked] { toolClicked(models::DrawTool::Pen); });
+            p.lineButton->setClickedCallback(
+                [toolClicked] { toolClicked(models::DrawTool::Line); });
+            p.arrowButton->setClickedCallback(
+                [toolClicked] { toolClicked(models::DrawTool::Arrow); });
+            p.rectangleButton->setClickedCallback(
+                [toolClicked] { toolClicked(models::DrawTool::Rectangle); });
+            p.ellipseButton->setClickedCallback(
+                [toolClicked] { toolClicked(models::DrawTool::Ellipse); });
+            p.textButton->setClickedCallback(
+                [toolClicked] { toolClicked(models::DrawTool::Text); });
             p.eraserButton->setClickedCallback(
                 [toolClicked] { toolClicked(models::DrawTool::Eraser); });
 
+            p.textSizeSlider->setCallback(
+                [appWeak](int value)
+                {
+                    if (auto app = appWeak.lock())
+                    {
+                        app->getDrawModel()->setTextSize(value);
+                    }
+                });
+
+            p.onionSkinCheckBox->setCheckedCallback(
+                [appWeak](bool value)
+                {
+                    if (auto app = appWeak.lock())
+                    {
+                        app->getDrawModel()->setOnionSkin(value);
+                    }
+                });
+            p.onionSkinFramesEdit->setCallback(
+                [appWeak](int value)
+                {
+                    if (auto app = appWeak.lock())
+                    {
+                        app->getDrawModel()->setOnionSkinFrames(value);
+                    }
+                });
+            p.onionSkinModeComboBox->setIndexCallback(
+                [appWeak](int value)
+                {
+                    if (auto app = appWeak.lock())
+                    {
+                        app->getDrawModel()->setOnionSkinMode(static_cast<models::OnionSkinMode>(value));
+                    }
+                });
+            p.constrainCheckBox->setCheckedCallback(
+                [appWeak](bool value)
+                {
+                    if (auto app = appWeak.lock())
+                    {
+                        app->getDrawModel()->setConstrain(value);
+                    }
+                });
+            p.textBackgroundCheckBox->setCheckedCallback(
+                [appWeak](bool value)
+                {
+                    if (auto app = appWeak.lock())
+                    {
+                        app->getDrawModel()->setTextBackground(value);
+                    }
+                });
+
             p.sizeSlider->setCallback(
-                [appWeak](float value)
+                [appWeak](int value)
                 {
                     if (auto app = appWeak.lock())
                     {
@@ -519,7 +684,45 @@ namespace djv
                 drawModel->observeSize(),
                 [this](float value)
                 {
-                    _p->sizeSlider->setValue(value);
+                    _p->sizeSlider->setValue(static_cast<int>(std::round(value)));
+                });
+
+            p.textSizeObserver = ftk::Observer<float>::create(
+                drawModel->observeTextSize(),
+                [this](float value)
+                {
+                    _p->textSizeSlider->setValue(static_cast<int>(std::round(value)));
+                });
+
+            p.onionSkinObserver = ftk::Observer<bool>::create(
+                drawModel->observeOnionSkin(),
+                [this](bool value)
+                {
+                    _p->onionSkinCheckBox->setChecked(value);
+                });
+            p.onionSkinFramesObserver = ftk::Observer<int>::create(
+                drawModel->observeOnionSkinFrames(),
+                [this](int value)
+                {
+                    _p->onionSkinFramesEdit->setValue(value);
+                });
+            p.onionSkinModeObserver = ftk::Observer<models::OnionSkinMode>::create(
+                drawModel->observeOnionSkinMode(),
+                [this](models::OnionSkinMode value)
+                {
+                    _p->onionSkinModeComboBox->setCurrentIndex(static_cast<int>(value));
+                });
+            p.constrainObserver = ftk::Observer<bool>::create(
+                drawModel->observeConstrain(),
+                [this](bool value)
+                {
+                    _p->constrainCheckBox->setChecked(value);
+                });
+            p.textBackgroundObserver = ftk::Observer<bool>::create(
+                drawModel->observeTextBackground(),
+                [this](bool value)
+                {
+                    _p->textBackgroundCheckBox->setChecked(value);
                 });
 
             p.hasUndoObserver = ftk::Observer<bool>::create(
@@ -610,8 +813,23 @@ namespace djv
                         recolored.color = p.markers[i].color;
                         colorOnly = recolored == p.markers[i];
                     }
+                    const bool editOnly = !colorOnly && _editOnly(value);
                     p.markers = value;
-                    if (colorOnly)
+                    if (editOnly)
+                    {
+                        _editUpdate();
+                    }
+                    else if (p.editTimeActive)
+                    {
+                        _editUpdate();
+                        p.rebuildTimer->start(
+                            std::chrono::milliseconds(0),
+                            [this]
+                            {
+                                _markersUpdate();
+                            });
+                    }
+                    else if (colorOnly)
                     {
                         for (const auto& marker : value)
                         {
@@ -630,18 +848,12 @@ namespace djv
 
             // The labels show times, so they follow the units the timeline
             // shows, and whether its timecode is drop frame.
-            std::weak_ptr<models::TimeUnitsModel> timeUnitsModelWeak =
-                app->getTimeUnitsModel();
+            // And whether they count from the start.
             p.timeUnitsObserver = ftk::Observer<bool>::create(
                 app->getTimeUnitsModel()->observeTimeUnitsChanged(),
-                [this, timeUnitsModelWeak](bool)
+                [this](bool)
                 {
-                    if (auto timeUnitsModel = timeUnitsModelWeak.lock())
-                    {
-                        _p->timeUnits = timeUnitsModel->getTimeUnits();
-                        _p->dropFrame = timeUnitsModel->isDropFrame();
-                        _markersUpdate();
-                    }
+                    _markersUpdate();
                 });
 
             // The list shows every marker; the playhead moves the highlight.
@@ -714,7 +926,13 @@ namespace djv
                 auto drawModel = app->getDrawModel();
                 const bool enabled = drawModel->isEnabled();
                 const models::DrawTool tool = drawModel->getTool();
+                p.selectButton->setChecked(enabled && models::DrawTool::Select == tool);
                 p.penButton->setChecked(enabled && models::DrawTool::Pen == tool);
+                p.lineButton->setChecked(enabled && models::DrawTool::Line == tool);
+                p.arrowButton->setChecked(enabled && models::DrawTool::Arrow == tool);
+                p.rectangleButton->setChecked(enabled && models::DrawTool::Rectangle == tool);
+                p.ellipseButton->setChecked(enabled && models::DrawTool::Ellipse == tool);
+                p.textButton->setChecked(enabled && models::DrawTool::Text == tool);
                 p.eraserButton->setChecked(enabled && models::DrawTool::Eraser == tool);
             }
         }
@@ -937,6 +1155,7 @@ namespace djv
             }
             _commitMarker();
             p.editingId = id;
+            p.editField = Private::EditField::Text;
             // The editor is in the list: with the section closed, adding a
             // marker looks like it did nothing (#927).
             p.bellows["Markers"]->setOpen(true);
@@ -956,6 +1175,9 @@ namespace djv
             // rebuilds the list, and must not find a half-finished edit.
             p.editingId.clear();
             p.editEdit.reset();
+            p.editStart.reset();
+            p.editEnd.reset();
+            p.editName.reset();
             p.editItem.reset();
             if (auto app = _app.lock())
             {
@@ -999,13 +1221,225 @@ namespace djv
                     {
                         if (auto editor = editWeak.lock())
                         {
-                            if (editor == widget->_p->editEdit)
+                            // Still in the edit: moved from the text to
+                            // its time, or back. A press inside it, on a
+                            // time's arrows or between the fields, takes
+                            // the focus from them without leaving it: the
+                            // focus goes back.
+                            if (editor == widget->_p->editEdit &&
+                                !widget->_editHasFocus())
                             {
-                                widget->_commitMarker();
+                                if (widget->_editPressed())
+                                {
+                                    widget->_editTakeFocus(widget->_editFieldAtCursor());
+                                }
+                                else
+                                {
+                                    widget->_commitMarker();
+                                }
                             }
                         }
                     }
                 });
+        }
+
+        bool ReviewTool::_editPressed()
+        {
+            FTK_P();
+            auto window = getWindow();
+            return
+                window &&
+                p.editItem &&
+                !window->isLastPressKey() &&
+                ftk::contains(p.editItem->getGeometry(), window->getCursorPos());
+        }
+
+        bool ReviewTool::_editOnly(const std::vector<models::ReviewMarker>& value) const
+        {
+            FTK_P();
+            if (p.editingId.empty() || !p.editEdit || value.size() != p.markers.size())
+            {
+                return false;
+            }
+            // The end field is there or not by the range: a change to that
+            // is a rebuild.
+            for (size_t i = 0; i < value.size(); ++i)
+            {
+                const models::ReviewMarker& prev = p.markers[i];
+                if (value[i].id != prev.id)
+                {
+                    return false;
+                }
+                if (value[i].id != p.editingId)
+                {
+                    if (!(value[i] == prev))
+                    {
+                        return false;
+                    }
+                    continue;
+                }
+                if (value[i].range.has_value() != prev.range.has_value() ||
+                    (prev.range.has_value() &&
+                        isSingleFrame(*value[i].range) != isSingleFrame(*prev.range)))
+                {
+                    return false;
+                }
+                models::ReviewMarker edited = value[i];
+                edited.range = prev.range;
+                edited.text = prev.text;
+                edited.name = prev.name;
+                if (!(edited == prev))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        void ReviewTool::_editUpdate()
+        {
+            FTK_P();
+            const auto i = std::find_if(
+                p.markers.begin(),
+                p.markers.end(),
+                [&p](const models::ReviewMarker& marker) { return marker.id == p.editingId; });
+            if (i == p.markers.end())
+            {
+                return;
+            }
+            // The text is the editor's already, and the header does not show
+            // the frames while they are edited.
+            if (i->range.has_value())
+            {
+                const OTIO_NS::TimeRange& range = *i->range;
+                if (p.editStart)
+                {
+                    p.editStart->setValue(range.start_time());
+                }
+                if (p.editEnd)
+                {
+                    p.editEnd->setValue(range.end_time_inclusive());
+                }
+            }
+            _selectionUpdate();
+        }
+
+        std::optional<int> ReviewTool::_editFieldAtCursor()
+        {
+            FTK_P();
+            std::optional<int> out;
+            if (auto window = getWindow())
+            {
+                const ftk::V2I& pos = window->getCursorPos();
+                if (p.editStart && ftk::contains(p.editStart->getGeometry(), pos))
+                {
+                    out = static_cast<int>(Private::EditField::Start);
+                }
+                else if (p.editEnd && ftk::contains(p.editEnd->getGeometry(), pos))
+                {
+                    out = static_cast<int>(Private::EditField::End);
+                }
+            }
+            return out;
+        }
+
+        void ReviewTool::_editTakeFocus(const std::optional<int>& field)
+        {
+            // Given back, not newly taken: the time fields keep their text
+            // unselected, as it was.
+            FTK_P();
+            if (field.has_value())
+            {
+                p.editField = static_cast<Private::EditField>(*field);
+            }
+            switch (p.editField)
+            {
+            case Private::EditField::Start:
+                if (p.editStart)
+                {
+                    p.editStart->setSelectAllOnFocus(false);
+                    p.editStart->takeKeyFocus();
+                    p.editStart->setSelectAllOnFocus(true);
+                    return;
+                }
+                break;
+            case Private::EditField::Name:
+                if (p.editName)
+                {
+                    p.editName->takeKeyFocus();
+                    return;
+                }
+                break;
+            case Private::EditField::End:
+                if (p.editEnd)
+                {
+                    p.editEnd->setSelectAllOnFocus(false);
+                    p.editEnd->takeKeyFocus();
+                    p.editEnd->setSelectAllOnFocus(true);
+                    return;
+                }
+                break;
+            default: break;
+            }
+            if (p.editEdit)
+            {
+                p.editEdit->takeKeyFocus();
+            }
+        }
+
+        bool ReviewTool::_editHasFocus()
+        {
+            FTK_P();
+            auto window = getWindow();
+            auto item = p.editItem;
+            if (!window || !item)
+            {
+                return false;
+            }
+            for (auto widget = window->getKeyFocus(); widget; widget = widget->getParent())
+            {
+                if (widget == item)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        void ReviewTool::_editTime(
+            const std::string& id,
+            const OTIO_NS::RationalTime& value,
+            bool start)
+        {
+            FTK_P();
+            auto app = _app.lock();
+            const auto i = std::find_if(
+                p.markers.begin(),
+                p.markers.end(),
+                [&id](const models::ReviewMarker& marker) { return marker.id == id; });
+            if (!app || i == p.markers.end() || !i->range.has_value())
+            {
+                return;
+            }
+            // Kept to the timeline's frames.
+            std::optional<OTIO_NS::TimeRange> bounds;
+            if (p.player)
+            {
+                bounds = p.player->getTimeRange();
+            }
+            const OTIO_NS::TimeRange out = models::moveMarkerRange(*i->range, value, start, bounds);
+            // What was typed so far stays, with the marker still open.
+            p.editTimeActive = true;
+            if (p.editEdit)
+            {
+                app->getMarkersModel()->update(id, ftk::join(p.editEdit->getText(), '\n'));
+            }
+            app->getMarkersModel()->setRange(id, out);
+            p.editTimeActive = false;
+            // The fields show the range as it is, where it was stopped.
+            _editUpdate();
+            // Showing where it went.
+            _seekTo(out.start_time());
         }
 
         void ReviewTool::_markerClicked(const std::string& id)
@@ -1048,6 +1482,7 @@ namespace djv
         void ReviewTool::_markersUpdate()
         {
             FTK_P();
+            p.rebuildTimer->stop();
             // The current item survives the rebuild by identifier.
             std::string currentId;
             const int current = p.markerListLayout->getCurrent();
@@ -1055,9 +1490,60 @@ namespace djv
             {
                 currentId = p.itemOrder[current].id;
             }
+            // Where the focus is in the edit, to give the rebuilt one: the
+            // field with it, or the one it is moving to (the field it leaves
+            // commits its time, which can move the marker past another), or
+            // with none the field pressed or last used. A fresh edit starts
+            // in the text. Focus outside the edit stays there.
+            bool editFocus = false;
+            std::optional<int> editFocusField;
+            if (!p.editingId.empty())
+            {
+                editFocus = true;
+                std::shared_ptr<ftk::IWidget> focus;
+                if (auto window = getWindow())
+                {
+                    focus = window->getKeyFocus();
+                }
+                if (p.editItem && focus)
+                {
+                    editFocus = false;
+                    for (auto widget = focus; widget; widget = widget->getParent())
+                    {
+                        if (p.editStart && widget == p.editStart)
+                        {
+                            editFocusField = static_cast<int>(Private::EditField::Start);
+                        }
+                        else if (p.editEnd && widget == p.editEnd)
+                        {
+                            editFocusField = static_cast<int>(Private::EditField::End);
+                        }
+                        else if (p.editName && widget == p.editName)
+                        {
+                            editFocusField = static_cast<int>(Private::EditField::Name);
+                        }
+                        else if (widget == p.editEdit)
+                        {
+                            editFocusField = static_cast<int>(Private::EditField::Text);
+                        }
+                        if (widget == p.editItem)
+                        {
+                            editFocus = true;
+                            break;
+                        }
+                    }
+                }
+                else if (p.editItem && _editPressed())
+                {
+                    editFocusField = _editFieldAtCursor();
+                }
+            }
             // Let go of any editor before the clear destroys it, so the focus
             // loss it reports on the way out finds nothing left to commit.
             p.editEdit.reset();
+            p.editStart.reset();
+            p.editEnd.reset();
+            p.editName.reset();
             p.editItem.reset();
             p.markerListLayout->clear();
             p.markerButtons.clear();
@@ -1092,18 +1578,13 @@ namespace djv
             auto appWeak = _app;
             std::weak_ptr<ReviewTool> weak(
                 std::dynamic_pointer_cast<ReviewTool>(shared_from_this()));
-            bool first = true;
             for (const auto& marker : value)
             {
-                if (!first)
-                {
-                    ftk::Divider::create(
-                        context, ftk::Orientation::Vertical, p.markerListLayout);
-                }
-                first = false;
                 // The whole marker is one item button: the marker is what the
                 // click selects, not one widget inside it.
                 auto button = ftk::ItemButton::create(context, p.markerListLayout);
+                button->setButtonRole(ftk::ColorRole::Base);
+                button->setCornerRadiusRole(ftk::SizeRole::CornerRadius);
                 const bool hasRange = marker.range.has_value();
                 const bool editing =
                     !marker.id.empty() && marker.id == p.editingId;
@@ -1111,12 +1592,9 @@ namespace djv
                 {
                     button->setTooltip(hasRange ?
                         (isSingleFrame(*marker.range) ?
-                            "Go to the marker's frame.\n\nDouble click to "
-                            "edit the marker." :
-                            "Go to the marker's frames, setting the timeline "
-                            "in/out points to them.\n\nDouble click to edit "
-                            "the marker.") :
-                        "Double click to edit the marker.");
+                            ui::tooltip("Review/MarkerFrame") :
+                            ui::tooltip("Review/MarkerFrames")) :
+                        ui::tooltip("Review/MarkerEdit"));
                 }
                 const std::string id = marker.id;
                 button->setClickedCallback(
@@ -1143,8 +1621,8 @@ namespace djv
                 // One margin around the whole marker, carried by the card,
                 // so the header and the text sit evenly inside the item.
                 auto card = ftk::VerticalLayout::create(context);
-                card->setMarginRole(ftk::SizeRole::MarginInside);
-                card->setSpacingRole(ftk::SizeRole::Spacing);
+                card->setMarginRole(ftk::SizeRole::MarginSmall);
+                card->setSpacingRole(ftk::SizeRole::SpacingTool);
                 button->setWidget(card);
 
                 auto header = ftk::HorizontalLayout::create(context, card);
@@ -1165,7 +1643,7 @@ namespace djv
                     // tab order. After setEditable, which opts in.
                     swatch->setAcceptsKeyFocus(false);
                     swatch->setVAlign(ftk::VAlign::Center);
-                    swatch->setTooltip("The marker's color.");
+                    swatch->setTooltip(ui::tooltip("Review/MarkerColor"));
                     swatch->setCallback(
                         [weak, id](const ftk::Color4F& value)
                         {
@@ -1179,26 +1657,50 @@ namespace djv
                         });
                 }
 
-                auto titleLabel = ftk::Label::create(
-                    context, markerTitle(marker, p.timeUnits, p.dropFrame), header);
-                titleLabel->setMarginRole(ftk::SizeRole::LabelPad, ftk::SizeRole::None);
-                titleLabel->setVAlign(ftk::VAlign::Center);
-                titleLabel->setHStretch(ftk::Stretch::Expanding);
-
-                // The frames sit against the right edge, the way the file
-                // browser lays out its columns, so a named row says where it
-                // points -- unless the title is the frames already, and
-                // saying them twice reads as a mistake.
-                if (hasRange && !marker.name.empty())
+                // Being edited, a marker's frames are its time fields, in the
+                // header in place of the frames label or title.
+                const bool editingTimes = editing && hasRange;
+                // First, where an unnamed marker shows its frames, so they
+                // stay put when it opens.
+                std::shared_ptr<ftk::HorizontalLayout> headerTimes;
+                if (editingTimes)
                 {
-                    const std::string frames = formatRange(*marker.range, p.timeUnits, p.dropFrame);
-                    if (marker.name != frames)
+                    headerTimes = ftk::HorizontalLayout::create(context, header);
+                    headerTimes->setSpacingRole(ftk::SizeRole::SpacingSmall);
+                    headerTimes->setVAlign(ftk::VAlign::Center);
+                }
+                // The header is where and when: the frames, and the date.
+                // The name is on a row of its own below, with the text,
+                // edited or not, so nothing moves when the marker opens.
+                if (editingTimes)
+                {
+                    auto spacer = ftk::Label::create(context, header);
+                    spacer->setHStretch(ftk::Stretch::Expanding);
+                }
+                else
+                {
+                    // The frames' own times, as the time counter shows them,
+                    // where the player's are not those: a sequence read
+                    // with its missing frames left out.
+                    OTIO_NS::TimeRange shown;
+                    if (hasRange)
                     {
-                        auto framesLabel = ftk::Label::create(context, frames, header);
-                        framesLabel->setMarginRole(ftk::SizeRole::LabelPad, ftk::SizeRole::None);
-                        framesLabel->setTextRole(ftk::ColorRole::TextDisabled);
-                        framesLabel->setVAlign(ftk::VAlign::Center);
+                        shown = *marker.range;
+                        auto app = _app.lock();
+                        if (app && !p.timeUnitsModel->isStartAtZero())
+                        {
+                            shown = app->getMarkersModel()->getTimeMap().toMedia(shown);
+                        }
                     }
+                    auto framesLabel = ftk::Label::create(
+                        context,
+                        hasRange ?
+                            formatRange(shown, *p.timeUnitsModel) :
+                            std::string("No frame"),
+                        header);
+                    framesLabel->setMarginRole(ftk::SizeRole::LabelPad, ftk::SizeRole::None);
+                    framesLabel->setVAlign(ftk::VAlign::Center);
+                    framesLabel->setHStretch(ftk::Stretch::Expanding);
                 }
 
                 if (!marker.created.empty())
@@ -1212,6 +1714,120 @@ namespace djv
 
                 if (editing)
                 {
+                    // Where it is, edited with what it says: typing a time
+                    // moves this marker, the one open, keeping its length;
+                    // a range's end makes it longer or shorter. In the header,
+                    // above the text, so Escape in the text, which moves the
+                    // focus on, moves it out of the marker and keeps it. No
+                    // labels, for the room: the tooltips say which is which.
+                    p.editStart.reset();
+                    p.editEnd.reset();
+                    auto app = _app.lock();
+                    if (headerTimes && app)
+                    {
+                        const OTIO_NS::TimeRange range = *marker.range;
+                        auto timeLayout = headerTimes;
+                        const bool single = isSingleFrame(range);
+                        p.editStart = tl::ui::TimeEdit::create(
+                            context, app->getTimeUnitsModel(), timeLayout);
+                        p.editStart->setValue(range.start_time());
+                        p.editStart->setTooltip(single ?
+                            ui::tooltip("Review/MarkerStartFrame") :
+                            ui::tooltip("Review/MarkerStart"));
+                        ftk::setScreenshotTag(p.editStart, "Review.MarkerStart");
+                        if (!single)
+                        {
+                            p.editEnd = tl::ui::TimeEdit::create(
+                                context, app->getTimeUnitsModel(), timeLayout);
+                            p.editEnd->setValue(range.end_time_inclusive());
+                            p.editEnd->setTooltip(ui::tooltip("Review/MarkerEnd"));
+                            ftk::setScreenshotTag(p.editEnd, "Review.MarkerEnd");
+                        }
+                        for (const auto& edit : { p.editStart, p.editEnd })
+                        {
+                            if (!edit)
+                                continue;
+                            // Wide enough for any frame of the timeline, so
+                            // a long one's frames are not cut off (#959).
+                            if (p.player)
+                            {
+                                edit->setRange(p.player->getTimeRange());
+                            }
+                            // Shown and typed as the frames' own times, as
+                            // the time counter is.
+                            const tl::MediaTimeMap map = app->getMarkersModel()->getTimeMap();
+                            if (!map.isIdentity())
+                            {
+                                tl::ui::TimeMap timeMap;
+                                timeMap.toMedia = [map](const OTIO_NS::RationalTime& value)
+                                {
+                                    return map.toMedia(value);
+                                };
+                                timeMap.fromMedia = [map](const OTIO_NS::RationalTime& value)
+                                {
+                                    return map.fromMedia(value);
+                                };
+                                edit->setTimeMap(timeMap);
+                            }
+                            const bool start = edit == p.editStart;
+                            edit->setCallback(
+                                [weak, id, start](const OTIO_NS::RationalTime& value)
+                                {
+                                    if (auto widget = weak.lock())
+                                    {
+                                        widget->_editTime(id, value, start);
+                                    }
+                                });
+                            edit->setFocusCallback(
+                                [weak, start](bool value)
+                                {
+                                    if (auto widget = weak.lock())
+                                    {
+                                        if (value)
+                                        {
+                                            widget->_p->editField = start ?
+                                                Private::EditField::Start :
+                                                Private::EditField::End;
+                                        }
+                                        widget->_editFocus(widget->_p->editEdit, value);
+                                    }
+                                });
+                        }
+                    }
+
+                    // The name, above the text: what the marker says. Kept
+                    // as it is typed, on Return or leaving the field.
+                    p.editName = ftk::LineEdit::create(context, card);
+                    p.editName->setText(marker.name);
+                    p.editName->setFont(ftk::FontType::Bold);
+                    p.editName->setPlaceholder("Name");
+                    p.editName->setHStretch(ftk::Stretch::Expanding);
+                    p.editName->setTooltip(ui::tooltip("Review/MarkerName"));
+                    ftk::setScreenshotTag(p.editName, "Review.MarkerName");
+                    p.editName->setCallback(
+                        [weak, id](const std::string& value)
+                        {
+                            if (auto widget = weak.lock())
+                            {
+                                if (auto app = widget->_app.lock())
+                                {
+                                    app->getMarkersModel()->setName(id, value);
+                                }
+                            }
+                        });
+                    p.editName->setFocusCallback(
+                        [weak](bool value)
+                        {
+                            if (auto widget = weak.lock())
+                            {
+                                if (value)
+                                {
+                                    widget->_p->editField = Private::EditField::Name;
+                                }
+                                widget->_editFocus(widget->_p->editEdit, value);
+                            }
+                        });
+
                     // Written and edited in place. The marker keeps itself
                     // when the editor loses the focus, or on Command-Return
                     // where the key bubbles to.
@@ -1224,18 +1840,36 @@ namespace djv
                         {
                             if (auto widget = weak.lock())
                             {
+                                if (value)
+                                {
+                                    widget->_p->editField = Private::EditField::Text;
+                                }
                                 widget->_editFocus(editWeak.lock(), value);
                             }
                         });
                     ftk::setScreenshotTag(p.editEdit, "Review.MarkerEdit");
+
                     p.editItem = button;
+                    // Its fields take the hover; the item highlighting as
+                    // the mouse crosses between them flashes.
+                    button->setMouseHighlight(false);
                     p.scrollToEdit = true;
                 }
-                else if (!marker.text.empty())
+                else
                 {
-                    auto textLabel = ftk::Label::create(context, wrapText(marker.text, 40), card);
-                    textLabel->setMarginRole(ftk::SizeRole::LabelPad, ftk::SizeRole::None);
-                    textLabel->setAlign(ftk::HAlign::Left, ftk::VAlign::Top);
+                    if (!marker.name.empty())
+                    {
+                        auto nameLabel = ftk::Label::create(context, marker.name, card);
+                        nameLabel->setFont(ftk::FontType::Bold);
+                        nameLabel->setMarginRole(ftk::SizeRole::LabelPad, ftk::SizeRole::None);
+                        nameLabel->setAlign(ftk::HAlign::Left, ftk::VAlign::Top);
+                    }
+                    if (!marker.text.empty())
+                    {
+                        auto textLabel = ftk::Label::create(context, wrapText(marker.text, 40), card);
+                        textLabel->setMarginRole(ftk::SizeRole::LabelPad, ftk::SizeRole::None);
+                        textLabel->setAlign(ftk::HAlign::Left, ftk::VAlign::Top);
+                    }
                 }
             }
             for (size_t i = 0; i < p.itemOrder.size(); ++i)
@@ -1246,9 +1880,9 @@ namespace djv
                     break;
                 }
             }
-            if (p.editEdit)
+            if (editFocus)
             {
-                p.editEdit->takeKeyFocus();
+                _editTakeFocus(editFocusField);
             }
             _selectionUpdate();
         }

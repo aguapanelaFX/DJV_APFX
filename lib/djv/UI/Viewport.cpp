@@ -9,8 +9,12 @@
 #include <djv/Models/ColorModel.h>
 #include <djv/Models/DrawModel.h>
 #include <djv/Models/FilesModel.h>
+#include <djv/Models/HUD.h>
 #include <djv/Models/SettingsModel.h>
+#include <djv/Models/Shuttle.h>
 #include <djv/Models/Stroke.h>
+#include <djv/Models/StrokeDraw.h>
+#include <djv/UI/WipeDraw.h>
 #include <djv/Models/TimeUnitsModel.h>
 #include <djv/Models/ViewportModel.h>
 
@@ -18,17 +22,23 @@
 
 #include <ftk/UI/ColorSwatch.h>
 #include <ftk/UI/IWindow.h>
+#include <ftk/UI/LineEditModel.h>
+#include <ftk/Core/FontSystem.h>
 #include <ftk/UI/Label.h>
 #include <ftk/UI/SysLogModel.h>
 #include <ftk/UI/RowLayout.h>
 #include <ftk/UI/ScreenshotTag.h>
 #include <ftk/UI/Spacer.h>
 #include <ftk/Core/Format.h>
+
+#include <chrono>
 #include <ftk/Core/String.h>
 #include <ftk/Core/Timer.h>
 
 #include <algorithm>
+#include <functional>
 
+#include <chrono>
 #include <cmath>
 #include <regex>
 
@@ -162,8 +172,6 @@ namespace djv
 
         struct Viewport::Private
         {
-            Guides guides;
-
             std::weak_ptr<models::ViewportModel> viewportModel;
             std::weak_ptr<models::TimeUnitsModel> timeUnitsModel;
             models::HUDOptions hudOptions;
@@ -181,14 +189,23 @@ namespace djv
             // have, and the frame it repeats when there is one.
             bool missing = false;
             std::optional<int64_t> heldFrom;
+            size_t missingWidth = 0;
             // Kept for the annotation hit test and overlay, which need the
             // image sizes to map screen to image pixels.
             std::vector<tl::VideoFrame> videoFrames;
+            // The player's frames, before a stored frame takes B's place, and
+            // the stored frame while it is the comparison's B.
+            std::vector<tl::VideoFrame> playerVideoFrames;
+            std::optional<tl::VideoFrame> storedFrame;
             tl::PlayerCacheInfo cacheInfo;
             double viewZoom = 0.0;
             models::MouseActionBinding frameShuttleBinding =
                 models::MouseActionBinding(ftk::MouseButton::Left, ftk::KeyModifier::Shift);
             float frameShuttleScale = 1.F;
+            // The last plain left press, for the double click that frames
+            // the view.
+            std::chrono::steady_clock::time_point lastPressTime;
+            ftk::V2I lastPressPos;
 
             std::shared_ptr<ftk::Label> fileNameLabel;
             std::shared_ptr<ftk::Label> cacheLabel;
@@ -212,6 +229,20 @@ namespace djv
             std::shared_ptr<ftk::Label> toastLabel;
             std::shared_ptr<ViewportBinding> binding;
             std::shared_ptr<ftk::Timer> toastTimer;
+
+            //! The wipe's handles fade when the pointer leaves or rests, so
+            //! they do not sit over the seam being looked at (#957), and
+            //! come back with the pointer.
+            float wipeOpacity = 1.F;
+            std::shared_ptr<ftk::Timer> wipeIdleTimer;
+            std::shared_ptr<ftk::Timer> wipeFadeTimer;
+            //! Where the pointer last moved to: the window sends moves
+            //! where it has not, as the layout changes under it.
+            std::optional<ftk::V2I> wipePointerPos;
+            //! Whether the handles are shown at all (Compare > Wipe
+            //! Handles): hidden, they are neither drawn nor taken.
+            bool wipeHandles = true;
+            std::shared_ptr<ftk::Observer<bool> > wipeHandlesObserver;
             std::shared_ptr<ftk::VerticalLayout> hudLayout;
             std::map<models::HUDPos, std::shared_ptr<ftk::VerticalLayout> > hudLayouts;
 
@@ -225,6 +256,7 @@ namespace djv
             std::shared_ptr<ftk::Observer<std::shared_ptr<models::FilesModelItem> > > aObserver;
             std::shared_ptr<ftk::ListObserver<std::shared_ptr<models::FilesModelItem> > > bObserver;
             std::shared_ptr<ftk::Observer<tl::CompareTime> > compareTimeObserver;
+            std::shared_ptr<ftk::Observer<std::optional<models::StoredFrame> > > frameStoreObserver;
             std::shared_ptr<ftk::Observer<bool> > drawEnabledObserver;
             std::shared_ptr<ftk::Observer<tl::ForegroundOptions> > fgOptionsObserver;
             std::shared_ptr<ftk::Observer<double> > viewZoomObserver;
@@ -232,6 +264,7 @@ namespace djv
             std::shared_ptr<ftk::Observer<models::HUDOptions> > hudOptionsObserver;
             std::shared_ptr<ftk::Observer<bool> > timeUnitsObserver;
             std::shared_ptr<ftk::Observer<tl::LUTOptions> > lutOptionsObserver;
+            models::MouseSettings mouseSettings;
             std::shared_ptr<ftk::Observer<models::MouseSettings> > mouseSettingsObserver;
             std::shared_ptr<ftk::Observer<std::optional<ftk::V2I> > > pickObserver;
             std::shared_ptr<ftk::Observer<std::optional<ftk::Color4F> > > colorSampleObserver;
@@ -242,7 +275,10 @@ namespace djv
                 None,
                 Shuttle,
                 Draw,
-                Erase
+                Erase,
+                Select,
+                Wipe,
+                Text
             };
             struct MouseData
             {
@@ -252,9 +288,68 @@ namespace djv
             };
             MouseData mouse;
 
-            //! The stroke being drawn, in the image pixels of its source.
+            //! The part of the wipe under the pointer, the part being
+            //! dragged, where it was taken from the center, and the
+            //! options before, for a cancelled press to put back.
+            models::WipeHandle wipeHover = models::WipeHandle::None;
+            models::WipeHandle wipeDrag = models::WipeHandle::None;
+            ftk::V2F wipeGrab;
+            //! Where the disk was taken, which it turns from.
+            ftk::V2F wipeGrabPos;
+            tl::CompareOptions wipePress;
+
+            //! The stroke being drawn, in the image pixels of its source,
+            //! and the frame it started on: the frame can change under a
+            //! text being typed, and the text belongs where it was begun.
             models::ReviewStroke stroke;
             int strokeSource = -1;
+            std::optional<OTIO_NS::RationalTime> strokeTime;
+            //! Whether the stroke is text being typed, and whether that text
+            //! is the selected stroke written again rather than a new one.
+            bool textEditing = false;
+            bool textEditingSelection = false;
+            //! The text being typed, its caret and selection, as a line edit
+            //! has them; made anew for each text, so that its undo is that
+            //! text's alone. A drag selecting in it starts at textDragStart.
+            std::shared_ptr<ftk::LineEditModel> textModel;
+            int textDragStart = 0;
+            //! Whether the press under way is a finger's.
+            bool touchInput = false;
+            //! How many undo steps the eraser has made since the press, to
+            //! take back if the press is cancelled.
+            size_t eraseSteps = 0;
+
+            //! The selected stroke: the source and frame it is on, and its
+            //! index among that frame's strokes. While it is moved, a copy
+            //! with the offset applied is drawn in its place.
+            struct Selection
+            {
+                int source = -1;
+                std::string sourceId;
+                OTIO_NS::RationalTime time;
+                size_t index = 0;
+            };
+            std::optional<Selection> selection;
+            std::optional<models::ReviewStroke> moving;
+            //! Whether this view gave the live stroke, and the other views'
+            //! as it comes.
+            bool liveStrokeOwner = false;
+            std::shared_ptr<ftk::Observer<std::optional<models::LiveStroke> > > liveStrokeObserver;
+            ftk::V2F movePressPos;
+            //! The handle being dragged, one of the two points of a shape,
+            //! or none while the whole stroke moves.
+            int handle = -1;
+            //! When the selection was last pressed, for the double click
+            //! that opens text.
+            std::chrono::steady_clock::time_point selectPressTime;
+            std::shared_ptr<ftk::Observer<models::DrawTool> > toolObserver;
+            std::shared_ptr<ftk::Observer<ftk::Color4F> > drawColorObserver;
+            std::shared_ptr<ftk::Observer<float> > drawSizeObserver;
+            std::shared_ptr<ftk::Observer<float> > drawTextSizeObserver;
+            std::shared_ptr<ftk::Observer<bool> > drawTextBackgroundObserver;
+            std::shared_ptr<ftk::Observer<bool> > onionSkinObserver;
+            std::shared_ptr<ftk::Observer<int> > onionSkinFramesObserver;
+            std::shared_ptr<ftk::Observer<models::OnionSkinMode> > onionSkinModeObserver;
 
             std::shared_ptr<models::FilesModel> filesModel;
             std::shared_ptr<models::AnnotationsModel> annotationsModel;
@@ -364,6 +459,7 @@ namespace djv
             p.toastLabel->setBackgroundRole(ftk::ColorRole::Overlay);
             p.toastLabel->setClipText(true);
             p.toastLabel->setVisible(false);
+            ftk::setScreenshotTag(p.toastLabel, "View.Toast");
 
             auto topRow = HUDRow::create(context, p.hudLayout);
             topRow->setVAlign(ftk::VAlign::Top);
@@ -411,6 +507,9 @@ namespace djv
                 p.hudLayouts[models::HUDPos::BottomRight]);
 
             p.toastTimer = ftk::Timer::create(context);
+            p.wipeIdleTimer = ftk::Timer::create(context);
+            p.wipeFadeTimer = ftk::Timer::create(context);
+            p.wipeFadeTimer->setRepeating(true);
 
             p.fpsObserver = ftk::Observer<double>::create(
                 observeFPS(),
@@ -446,9 +545,117 @@ namespace djv
 
             p.drawEnabledObserver = ftk::Observer<bool>::create(
                 drawModel->observeEnabled(),
+                [this](bool value)
+                {
+                    // Turning drawing off keeps what was typed so far, and
+                    // lets the selection go.
+                    if (!value && _p->textEditing)
+                    {
+                        _textEnd(true);
+                    }
+                    if (!value)
+                    {
+                        _selectionClear();
+                    }
+                    // A finger draws from where it lands, rather than after
+                    // the touch screen's wait for a second finger; a second
+                    // finger still cancels the stroke, as it cancels any
+                    // press (see mouseReleaseEvent).
+                    setTouchImmediate(value);
+                    _mouseBindingsUpdate();
+                    _cursorUpdate();
+                });
+
+            p.toolObserver = ftk::Observer<models::DrawTool>::create(
+                drawModel->observeTool(),
+                [this](models::DrawTool value)
+                {
+                    if (value != models::DrawTool::Select)
+                    {
+                        _selectionClear();
+                    }
+                    _cursorUpdate();
+                });
+
+            // The color and the sizes are for the next stroke, and for the
+            // selected one while there is one.
+            p.drawColorObserver = ftk::Observer<ftk::Color4F>::create(
+                drawModel->observeColor(),
+                [this](const ftk::Color4F& value)
+                {
+                    _selectionUpdate([&value](models::ReviewStroke& s) { s.color = value; });
+                });
+            p.drawSizeObserver = ftk::Observer<float>::create(
+                drawModel->observeSize(),
+                [this](float value)
+                {
+                    const float width = models::pictureDrawSize(value, _selectionPictureWidth());
+                    _selectionUpdate([width](models::ReviewStroke& s) { s.width = width; });
+                });
+            p.drawTextSizeObserver = ftk::Observer<float>::create(
+                drawModel->observeTextSize(),
+                [this](float value)
+                {
+                    const float textSize = models::pictureDrawSize(value, _selectionPictureWidth());
+                    _selectionUpdate(
+                        [textSize](models::ReviewStroke& s)
+                        {
+                            if (models::ReviewStrokeKind::Text == s.kind)
+                            {
+                                s.textSize = textSize;
+                            }
+                        });
+                });
+            p.wipeHandlesObserver = ftk::Observer<bool>::create(
+                filesModel->observeWipeHandles(),
+                [this](bool value)
+                {
+                    FTK_P();
+                    p.wipeHandles = value;
+                    p.wipeHover = models::WipeHandle::None;
+                    setDrawUpdate();
+                    _cursorUpdate();
+                });
+            // The onion skin turned on or off, or showing more or other
+            // frames: drawn again at once, not at the next frame.
+            p.onionSkinObserver = ftk::Observer<bool>::create(
+                drawModel->observeOnionSkin(),
                 [this](bool)
                 {
-                    _cursorUpdate();
+                    setDrawUpdate();
+                });
+            p.onionSkinFramesObserver = ftk::Observer<int>::create(
+                drawModel->observeOnionSkinFrames(),
+                [this](int)
+                {
+                    setDrawUpdate();
+                });
+            p.onionSkinModeObserver = ftk::Observer<models::OnionSkinMode>::create(
+                drawModel->observeOnionSkinMode(),
+                [this](models::OnionSkinMode)
+                {
+                    setDrawUpdate();
+                });
+            p.drawTextBackgroundObserver = ftk::Observer<bool>::create(
+                drawModel->observeTextBackground(),
+                [this](bool value)
+                {
+                    FTK_P();
+                    // The text being typed shows it at once, as the text
+                    // selected does.
+                    if (p.textEditing)
+                    {
+                        p.stroke.textBackground = value;
+                        setDrawUpdate();
+                    }
+                    _selectionUpdate(
+                        [value](models::ReviewStroke& s)
+                        {
+                            if (models::ReviewStrokeKind::Text == s.kind)
+                            {
+                                s.textBackground = value;
+                            }
+                        });
                 });
 
             p.compareTimeObserver = ftk::Observer<tl::CompareTime>::create(
@@ -457,6 +664,13 @@ namespace djv
                 {
                     _p->compareTime = value;
                     _compareUpdate();
+                });
+
+            p.frameStoreObserver = ftk::Observer<std::optional<models::StoredFrame> >::create(
+                filesModel->observeFrameStore(),
+                [this](const std::optional<models::StoredFrame>&)
+                {
+                    _frameStoreUpdate();
                 });
 
             p.fgOptionsObserver = ftk::Observer<tl::ForegroundOptions>::create(
@@ -475,7 +689,12 @@ namespace djv
                 [this]
                 {
                     FTK_P();
-                    p.compare = getCompareOptions().compare;
+                    const tl::Compare compare = getCompareOptions().compare;
+                    if (compare != p.compare && tl::Compare::Wipe == compare)
+                    {
+                        _wipeShow();
+                    }
+                    p.compare = compare;
                     _compareUpdate();
                     // The heads up display says what is being rendered,
                     // which the aspect ratio and the color buffer change.
@@ -484,6 +703,7 @@ namespace djv
                     // playing, and nothing at all while stopped.
                     _hudUpdate();
                 });
+
 
             p.viewZoomObserver = ftk::Observer<double>::create(
                 observeZoom(),
@@ -570,41 +790,34 @@ namespace djv
                 annotationsModel->observeAnnotations(),
                 [this](const std::vector<models::ReviewAnnotation>&)
                 {
+                    FTK_P();
+                    // The selection names a stroke by its place; an undo
+                    // or an erase can take that place away.
+                    if (p.selection.has_value() &&
+                        p.selection->index >= p.annotationsModel->getStrokes(
+                            p.selection->sourceId, p.selection->time).size())
+                    {
+                        _selectionClear();
+                    }
                     setDrawUpdate();
+                });
+
+            p.liveStrokeObserver = ftk::Observer<std::optional<models::LiveStroke> >::create(
+                annotationsModel->observeLiveStroke(),
+                [this](const std::optional<models::LiveStroke>&)
+                {
+                    if (!_p->liveStrokeOwner)
+                    {
+                        setDrawUpdate();
+                    }
                 });
 
             p.mouseSettingsObserver = ftk::Observer<models::MouseSettings>::create(
                 settingsModel->observeMouse(),
                 [this](const models::MouseSettings& value)
                 {
-                    FTK_P();
-                    auto i = value.bindings.find(models::MouseAction::PanView);
-                    setPanBinding(
-                        i != value.bindings.end() ? i->second.button : ftk::MouseButton::None,
-                        i != value.bindings.end() ? i->second.modifier : ftk::KeyModifier::None);
-                    i = value.bindings.find(models::MouseAction::CompareWipe);
-                    setWipeBinding(
-                        i != value.bindings.end() ? i->second.button : ftk::MouseButton::None,
-                        i != value.bindings.end() ? i->second.modifier : ftk::KeyModifier::None);
-                    i = value.bindings.find(models::MouseAction::Pick);
-                    setPickBinding(
-                        i != value.bindings.end() ? i->second.button : ftk::MouseButton::None,
-                        i != value.bindings.end() ? i->second.modifier : ftk::KeyModifier::None);
-                    i = value.bindings.find(models::MouseAction::FrameShuttle);
-                    p.frameShuttleBinding = i != value.bindings.end() ? i->second : models::MouseActionBinding();
-                    p.frameShuttleScale = value.frameShuttleScale;
-                    // Here with the other mouse settings rather than set by the
-                    // main window, which left a secondary window's viewport
-                    // zooming at the default scale.
-                    setMouseWheelScale(value.wheelScale);
-                    auto j = value.wheelBindings.find(models::WheelAction::Zoom);
-                    setWheelZoomBinding(j != value.wheelBindings.end() ?
-                        j->second :
-                        ftk::KeyModifier::None);
-                    j = value.wheelBindings.find(models::WheelAction::Scrub);
-                    setWheelScrubBinding(j != value.wheelBindings.end() ?
-                        j->second :
-                        ftk::KeyModifier::Control);
+                    _p->mouseSettings = value;
+                    _mouseBindingsUpdate();
                 });
 
             p.pickObserver = ftk::Observer<std::optional<ftk::V2I> >::create(
@@ -627,7 +840,13 @@ namespace djv
         {}
 
         Viewport::~Viewport()
-        {}
+        {
+            FTK_P();
+            if (p.liveStrokeOwner && p.annotationsModel)
+            {
+                p.annotationsModel->setLiveStroke(std::nullopt);
+            }
+        }
 
         std::shared_ptr<Viewport> Viewport::create(
             const std::shared_ptr<ftk::Context>& context,
@@ -660,6 +879,7 @@ namespace djv
         {
             tl::ui::Viewport::setPlayer(player);
             FTK_P();
+            p.missingWidth = 0;
             if (player)
             {
                 p.path = player->getPath();
@@ -692,9 +912,17 @@ namespace djv
                     player->observeCurrentTime(),
                     [this](const OTIO_NS::RationalTime& value)
                     {
+                        // A window showing its own frame says that frame's
+                        // time; see _ownFrameEvent().
+                        if (_isOwnFrame())
+                        {
+                            return;
+                        }
                         _p->currentTime = value;
                         _hudUpdate();
-                        // Annotations are per frame, so the overlay changes.
+                        // Annotations are per frame, so the overlay changes,
+                        // and the selection was on the frame before.
+                        _selectionClear();
                         setDrawUpdate();
                     });
 
@@ -702,30 +930,11 @@ namespace djv
                     player->observeCurrentVideo(),
                     [this](const std::vector<tl::VideoFrame>& value)
                     {
-                        FTK_P();
-                        p.videoFramesSize = value.size();
-                        p.videoFrames = value;
-                        p.binding->setVideoFramesSize(value.size());
-                        _compareUpdate();
-                        p.missing = false;
-                        p.heldFrom.reset();
-                        // The first source, which is the one the time in the
-                        // heads up display is about.
-                        if (!value.empty())
+                        if (_isOwnFrame())
                         {
-                            for (const auto& layer : value.front().layers)
-                            {
-                                if (layer.missing)
-                                {
-                                    p.missing = true;
-                                    if (layer.heldFrom.has_value())
-                                    {
-                                        p.heldFrom = layer.heldFrom;
-                                    }
-                                }
-                            }
+                            return;
                         }
-                        _hudUpdate();
+                        _videoFramesUpdate(value);
                     });
 
                 p.cacheObserver = ftk::Observer<tl::PlayerCacheInfo>::create(
@@ -744,6 +953,7 @@ namespace djv
                 p.mediaReferenceKeyObserver.reset();
                 p.currentTime.reset();
                 p.videoFrames.clear();
+                p.playerVideoFrames.clear();
                 p.currentTimeObserver.reset();
                 p.videoObserver.reset();
                 p.cacheInfo = tl::PlayerCacheInfo();
@@ -752,6 +962,24 @@ namespace djv
             }
             // A file arriving or going changes which items there are.
             _hudLayout();
+        }
+
+        void Viewport::setDisplayColor(const models::DisplayColor& value)
+        {
+            FTK_P();
+            if (p.binding)
+            {
+                p.binding->setDisplayColor(value);
+            }
+        }
+
+        void Viewport::setHDRTransferOverride(const std::optional<tl::HDR_EOTF>& value)
+        {
+            FTK_P();
+            if (p.binding)
+            {
+                p.binding->setHDRTransfer(value);
+            }
         }
 
         void Viewport::setHUDActive(bool value)
@@ -793,15 +1021,6 @@ namespace djv
             return _p->hudLayout->getSizeHint();
         }
 
-        void Viewport::setGuides(const Guides& value)
-        {
-            FTK_P();
-            if (value == p.guides)
-                return;
-            p.guides = value;
-            setDrawUpdate();
-        }
-
         void Viewport::setGeometry(const ftk::Box2I& value)
         {
             tl::ui::Viewport::setGeometry(value);
@@ -809,18 +1028,55 @@ namespace djv
             p.hudLayout->setGeometry(value);
         }
 
+        namespace
+        {
+            //! Runs on leaving an event handler, whichever way it returns:
+            //! the live stroke given after the event has changed it.
+            struct ScopeExit
+            {
+                std::function<void()> f;
+                ~ScopeExit() { f(); }
+            };
+        }
+
         void Viewport::mouseMoveEvent(ftk::MouseMoveEvent& event)
         {
             tl::ui::Viewport::mouseMoveEvent(event);
             FTK_P();
+            const ScopeExit liveStrokeScope{ [this] { _liveStrokeUpdate(); } };
+            if (!p.wipePointerPos.has_value() || *p.wipePointerPos != event.pos)
+            {
+                p.wipePointerPos = event.pos;
+                _wipeShow();
+            }
             switch (p.mouse.mode)
             {
             case Private::MouseMode::Draw:
-                _drawContinue(event.pos - getGeometry().min);
+                _drawContinue(event.pos - getGeometry().min, event.keyModifiers, event.pressure);
                 break;
             case Private::MouseMode::Erase:
                 _erase(event.pos - getGeometry().min);
                 break;
+            case Private::MouseMode::Select:
+                _selectMove(event.pos - getGeometry().min, event.keyModifiers);
+                break;
+            case Private::MouseMode::Wipe:
+                _wipeMove(event.pos, event.keyModifiers);
+                break;
+            case Private::MouseMode::Text:
+                _textDrag(event.pos - getGeometry().min);
+                break;
+            case Private::MouseMode::None:
+            {
+                // The handle under the pointer, drawn larger.
+                const models::WipeHandle hover = _wipeHandle(event.pos);
+                if (hover != p.wipeHover)
+                {
+                    p.wipeHover = hover;
+                    setDrawUpdate();
+                }
+                break;
+            }
             case Private::MouseMode::Shuttle:
                 if (auto player = getPlayer())
                 {
@@ -829,20 +1085,11 @@ namespace djv
                     // disagree and the shuttle has nothing to move from.
                     if (p.mouse.shuttleStart.has_value())
                     {
-                        const OTIO_NS::RationalTime offset = OTIO_NS::RationalTime(
-                            (event.pos.x - _getMousePressPos().x) * .05F * p.frameShuttleScale,
-                            p.mouse.shuttleStart->rate()).round();
-                        const OTIO_NS::TimeRange& timeRange = player->getTimeRange();
-                        OTIO_NS::RationalTime t = *p.mouse.shuttleStart + offset;
-                        if (t < timeRange.start_time())
-                        {
-                            t = timeRange.end_time_exclusive() - (timeRange.start_time() - t);
-                        }
-                        else if (t > timeRange.end_time_exclusive())
-                        {
-                            t = timeRange.start_time() + (t - timeRange.end_time_exclusive());
-                        }
-                        player->seek(t);
+                        player->seek(models::getFrameShuttleTime(
+                            *p.mouse.shuttleStart,
+                            player->getTimeRange(),
+                            event.pos.x - _getMousePressPos().x,
+                            p.frameShuttleScale));
                     }
                 }
                 break;
@@ -852,8 +1099,41 @@ namespace djv
 
         void Viewport::mousePressEvent(ftk::MouseClickEvent& event)
         {
-            tl::ui::Viewport::mousePressEvent(event);
             FTK_P();
+            const ScopeExit liveStrokeScope{ [this] { _liveStrokeUpdate(); } };
+
+            // The wipe's handles take the left button before the bindings
+            // do, plain or with Shift, which snaps the disk: on a handle
+            // the handle wins. Shift and the left button bound to the wipe
+            // took the press on the handle and moved the wipe there, so it
+            // could not be turned (#957). Any other modifier, and a press
+            // off the handles, is the bindings'.
+            if (isInputEnabled() &&
+                ftk::MouseButton::Left == event.button &&
+                (0 == event.modifiers ||
+                 static_cast<int>(ftk::KeyModifier::Shift) == event.modifiers) &&
+                !event.accept)
+            {
+                p.touchInput = event.touch;
+                const models::WipeHandle handle = _wipeHandle(event.pos);
+                if (handle != models::WipeHandle::None)
+                {
+                    event.accept = true;
+                    takeKeyFocus();
+                    const auto widget = _wipeWidget();
+                    p.mouse.mode = Private::MouseMode::Wipe;
+                    p.wipeDrag = handle;
+                    p.wipeGrab = widget.has_value() ?
+                        ftk::V2F(event.pos.x - widget->center.x, event.pos.y - widget->center.y) :
+                        ftk::V2F();
+                    p.wipeGrabPos = ftk::V2F(event.pos.x, event.pos.y);
+                    p.wipePress = p.filesModel->getCompareOptions();
+                    setDrawUpdate();
+                    return;
+                }
+            }
+
+            tl::ui::Viewport::mousePressEvent(event);
             // Shuttling is ours rather than the base class's, so it needs
             // this test of its own; without it it would go on working in a
             // view that takes no input.
@@ -862,12 +1142,35 @@ namespace djv
                 return;
             }
 
+            // A double click, or a double tap, frames the view: the
+            // convention of every touch screen, and the frame key's
+            // equivalent for a mouse. Not while drawing, where two quick
+            // dots are two dots.
+            if (ftk::MouseButton::Left == event.button &&
+                0 == event.modifiers &&
+                !p.drawModel->isEnabled())
+            {
+                const auto now = std::chrono::steady_clock::now();
+                const bool doubleClick =
+                    now - p.lastPressTime < std::chrono::milliseconds(400) &&
+                    ftk::length(event.pos - p.lastPressPos) < 24;
+                p.lastPressTime = doubleClick ? std::chrono::steady_clock::time_point() : now;
+                p.lastPressPos = event.pos;
+                if (doubleClick)
+                {
+                    event.accept = true;
+                    setFrameView(true);
+                    return;
+                }
+            }
+
             // Drawing owns the plain left button while it is enabled, which is
             // why it is an explicit mode: it displaces the frame shuttle.
             if (p.drawModel->isEnabled() &&
                 ftk::MouseButton::Left == event.button &&
                 0 == event.modifiers)
             {
+                p.touchInput = event.touch;
                 // Claim the button, as the shuttle does below. Without this
                 // the release never reaches us: the stroke is never
                 // committed, keeps growing on every move, and the undo that
@@ -876,15 +1179,40 @@ namespace djv
                 takeKeyFocus();
                 const ftk::Box2I& g = getGeometry();
                 const ftk::V2I pos = event.pos - g.min;
-                if (models::DrawTool::Eraser == p.drawModel->getTool())
+                // A click on the text being typed moves its caret; a click
+                // elsewhere finishes it.
+                if (p.textEditing)
                 {
-                    p.mouse.mode = Private::MouseMode::Erase;
-                    _erase(pos);
+                    if (_textPress(pos))
+                    {
+                        p.mouse.mode = Private::MouseMode::Text;
+                        return;
+                    }
+                    _textEnd(true);
                 }
-                else
+                // A pen turned over rubs out whatever the tool, as it does
+                // in a paint program; the tool stays as it was.
+                const models::DrawTool tool = event.eraser ?
+                    models::DrawTool::Eraser :
+                    p.drawModel->getTool();
+                switch (tool)
                 {
+                case models::DrawTool::Eraser:
+                    p.mouse.mode = Private::MouseMode::Erase;
+                    p.eraseSteps = 0;
+                    _erase(pos);
+                    break;
+                case models::DrawTool::Text:
+                    _textBegin(pos);
+                    break;
+                case models::DrawTool::Select:
+                    p.mouse.mode = Private::MouseMode::Select;
+                    _selectPress(pos);
+                    break;
+                default:
                     p.mouse.mode = Private::MouseMode::Draw;
-                    _drawBegin(pos);
+                    _drawBegin(pos, event.pen, event.pressure);
+                    break;
                 }
                 return;
             }
@@ -911,6 +1239,7 @@ namespace djv
         {
             tl::ui::Viewport::mouseReleaseEvent(event);
             FTK_P();
+            const ScopeExit liveStrokeScope{ [this] { _liveStrokeUpdate(); } };
             if (Private::MouseMode::Draw == p.mouse.mode)
             {
                 // Commit the stroke as one undoable step, unless the press
@@ -926,6 +1255,29 @@ namespace djv
                 {
                     _drawEnd();
                 }
+            }
+            else if (Private::MouseMode::Select == p.mouse.mode)
+            {
+                _selectRelease(event.cancel);
+            }
+            else if (Private::MouseMode::Erase == p.mouse.mode && event.cancel)
+            {
+                // The first finger of a pinch was not erasing: what it
+                // took is put back.
+                for (; p.eraseSteps > 0; --p.eraseSteps)
+                {
+                    p.annotationsModel->undo();
+                }
+            }
+            else if (Private::MouseMode::Wipe == p.mouse.mode)
+            {
+                // The first finger of a pinch was not wiping.
+                if (event.cancel)
+                {
+                    p.filesModel->setCompareOptions(p.wipePress);
+                }
+                p.wipeDrag = models::WipeHandle::None;
+                setDrawUpdate();
             }
             else if (Private::MouseMode::Shuttle == p.mouse.mode && event.cancel)
             {
@@ -946,13 +1298,78 @@ namespace djv
         void Viewport::mouseEnterEvent(ftk::MouseEnterEvent& event)
         {
             tl::ui::Viewport::mouseEnterEvent(event);
+            _wipeShow();
             _cursorUpdate();
         }
 
         void Viewport::mouseLeaveEvent()
         {
             tl::ui::Viewport::mouseLeaveEvent();
+            FTK_P();
+            if (p.wipeHover != models::WipeHandle::None)
+            {
+                p.wipeHover = models::WipeHandle::None;
+                setDrawUpdate();
+            }
+            // Out of the view, no waiting: the picture is what is left.
+            if (models::WipeHandle::None == p.wipeDrag)
+            {
+                p.wipeIdleTimer->stop();
+                _wipeFade();
+            }
             _cursorUpdate();
+        }
+
+        void Viewport::_wipeShow()
+        {
+            FTK_P();
+            if (p.compare != tl::Compare::Wipe)
+            {
+                return;
+            }
+            p.wipeFadeTimer->stop();
+            if (p.wipeOpacity < 1.F)
+            {
+                p.wipeOpacity = 1.F;
+                setDrawUpdate();
+            }
+            // Resting for a moment, they go.
+            p.wipeIdleTimer->start(
+                std::chrono::milliseconds(2000),
+                [this]
+                {
+                    FTK_P();
+                    if (p.wipeDrag != models::WipeHandle::None)
+                    {
+                        _wipeShow();
+                    }
+                    else
+                    {
+                        _wipeFade();
+                    }
+                });
+        }
+
+        void Viewport::_wipeFade()
+        {
+            FTK_P();
+            if (p.wipeOpacity <= 0.F || p.wipeFadeTimer->isActive())
+            {
+                return;
+            }
+            // Over a quarter of a second.
+            p.wipeFadeTimer->start(
+                std::chrono::milliseconds(16),
+                [this]
+                {
+                    FTK_P();
+                    p.wipeOpacity = std::max(0.F, p.wipeOpacity - 16.F / 250.F);
+                    if (p.wipeOpacity <= 0.F)
+                    {
+                        p.wipeFadeTimer->stop();
+                    }
+                    setDrawUpdate();
+                });
         }
 
         void Viewport::_cursorUpdate()
@@ -961,10 +1378,59 @@ namespace djv
             if (auto window = getWindow())
             {
                 window->setCursor(
-                    _isMouseInside() && p.drawModel->isEnabled() ?
+                    _isMouseInside() &&
+                    p.drawModel->isEnabled() &&
+                    p.drawModel->getTool() != models::DrawTool::Select ?
                     ftk::CursorShape::Crosshair :
                     ftk::CursorShape::Arrow);
             }
+        }
+
+        void Viewport::_videoFramesUpdate(const std::vector<tl::VideoFrame>& value)
+        {
+            FTK_P();
+            p.playerVideoFrames = value;
+            p.videoFrames = tl::withHeldFrame(value, p.storedFrame);
+            p.videoFramesSize = p.videoFrames.size();
+            p.binding->setVideoFramesSize(p.videoFrames.size());
+            _compareUpdate();
+            p.missing = false;
+            p.heldFrom.reset();
+            // The first source, which is the one the time in the
+            // heads up display is about.
+            if (!value.empty())
+            {
+                for (const auto& layer : value.front().layers)
+                {
+                    if (layer.missing)
+                    {
+                        p.missing = true;
+                        if (layer.heldFrom.has_value())
+                        {
+                            p.heldFrom = layer.heldFrom;
+                        }
+                    }
+                }
+            }
+            _hudUpdate();
+        }
+
+        void Viewport::_ownFrameEvent(const std::vector<tl::VideoFrame>& value, bool own)
+        {
+            FTK_P();
+            // The time said is the picture's: the window's own frame while
+            // it shows one, and the player's again after.
+            if (own && !value.empty())
+            {
+                p.currentTime = value.front().time;
+            }
+            else if (auto player = getPlayer())
+            {
+                p.currentTime = player->getCurrentTime();
+            }
+            _videoFramesUpdate(value);
+            _selectionClear();
+            setDrawUpdate();
         }
 
         std::vector<ftk::Box2I> Viewport::_sourceBoxes() const
@@ -981,6 +1447,12 @@ namespace djv
         bool Viewport::_sourceShown(int index) const
         {
             FTK_P();
+            // A stored frame takes no drawings: they belong to a file and a
+            // time, and it stands in for B whatever the time or the file.
+            if (p.storedFrame.has_value() && index > 0)
+            {
+                return false;
+            }
             // The comparisons that put the files over each other give them all
             // the same box, so drawings of B landed on A's picture, and a new
             // stroke could only ever reach A, the first box hit. Only A is
@@ -997,131 +1469,229 @@ namespace djv
             return tl::isShown(p.compare, static_cast<size_t>(index));
         }
 
-        Viewport::SourceHit Viewport::_hitTest(const ftk::V2I& widgetPos) const
+        int Viewport::_selectionPictureWidth() const
         {
             FTK_P();
-            SourceHit out;
-            // Widget -> render space: the inverse of translate(viewPos) * scale.
-            const double zoom = getZoom();
-            if (zoom <= 0.0)
-            {
-                return out;
-            }
-            const ftk::V2I& viewPos = getViewPos();
-            const ftk::V2F render(
-                static_cast<float>((widgetPos.x - viewPos.x) / zoom),
-                static_cast<float>((widgetPos.y - viewPos.y) / zoom));
-
-            const auto boxes = _sourceBoxes();
-            for (size_t i = 0; i < boxes.size() && i < p.videoFrames.size(); ++i)
-            {
-                if (!_sourceShown(static_cast<int>(i)))
-                {
-                    continue;
-                }
-                const ftk::Box2I& box = boxes[i];
-                if (render.x < box.min.x || render.x > box.max.x ||
-                    render.y < box.min.y || render.y > box.max.y ||
-                    box.w() <= 0 || box.h() <= 0)
-                {
-                    continue;
-                }
-                const auto& video = p.videoFrames[i];
-                if (video.layers.empty() || !video.layers[0].image)
-                {
-                    continue;
-                }
-                const ftk::Size2I imageSize = video.layers[0].image->getSize();
-                if (imageSize.w <= 0 || imageSize.h <= 0)
-                {
-                    continue;
-                }
-                // Render space -> the source's own pixels.
-                out.index = static_cast<int>(i);
-                out.pos = ftk::V2F(
-                    (render.x - box.min.x) * imageSize.w / static_cast<float>(box.w()),
-                    (render.y - box.min.y) * imageSize.h / static_cast<float>(box.h()));
-                // The mirror flips the image inside its box, so the same
-                // flip takes the hit back to the image's own pixels. Strokes
-                // are stored unmirrored, and follow the image when the
-                // mirror changes.
-                if (p.binding->getDisplayOptions().mirror.x)
-                {
-                    out.pos.x = imageSize.w - out.pos.x;
-                }
-                if (p.binding->getDisplayOptions().mirror.y)
-                {
-                    out.pos.y = imageSize.h - out.pos.y;
-                }
-                out.scale = box.w() / static_cast<float>(imageSize.w);
-                break;
-            }
-            return out;
+            return p.selection.has_value() ?
+                _imageMapping(p.selection->source).imageSize.w :
+                0;
         }
 
-        bool Viewport::_hasPicture(int index) const
+        models::ImageMapping Viewport::_imageMapping(int index) const
         {
             FTK_P();
-            const auto boxes = _sourceBoxes();
-            if (index < 0 ||
-                index >= static_cast<int>(boxes.size()) ||
-                index >= static_cast<int>(p.videoFrames.size()) ||
-                boxes[index].w() <= 0 ||
-                boxes[index].h() <= 0)
-            {
-                return false;
-            }
-            const auto& video = p.videoFrames[index];
-            if (video.layers.empty() || !video.layers[0].image)
-            {
-                return false;
-            }
-            const ftk::Size2I imageSize = video.layers[0].image->getSize();
-            return imageSize.w > 0 && imageSize.h > 0;
-        }
-
-        ftk::V2F Viewport::_imageToWidget(int index, const ftk::V2F& imagePos) const
-        {
-            FTK_P();
+            models::ImageMapping out;
             const auto boxes = _sourceBoxes();
             if (index < 0 ||
                 index >= static_cast<int>(boxes.size()) ||
                 index >= static_cast<int>(p.videoFrames.size()))
             {
-                return ftk::V2F();
+                return out;
             }
-            const ftk::Box2I& box = boxes[index];
             const auto& video = p.videoFrames[index];
             if (video.layers.empty() || !video.layers[0].image)
             {
-                return ftk::V2F();
+                return out;
             }
-            const ftk::Size2I imageSize = video.layers[0].image->getSize();
-            if (imageSize.w <= 0 || imageSize.h <= 0)
+            out.box = boxes[index];
+            out.imageSize = video.layers[0].image->getSize();
+            out.mirrorX = p.binding->getDisplayOptions().mirror.x;
+            out.mirrorY = p.binding->getDisplayOptions().mirror.y;
+            return out;
+        }
+
+        ftk::V2F Viewport::_widgetToRender(const ftk::V2I& widgetPos) const
+        {
+            // Widget -> render space: the inverse of translate(viewPos) * scale.
+            const double zoom = getZoom();
+            const ftk::V2I& viewPos = getViewPos();
+            return zoom > 0.0 ?
+                ftk::V2F(
+                    static_cast<float>((widgetPos.x - viewPos.x) / zoom),
+                    static_cast<float>((widgetPos.y - viewPos.y) / zoom)) :
+                ftk::V2F();
+        }
+
+        std::optional<ftk::V2F> Viewport::_imagePosClamped(int index, const ftk::V2I& widgetPos) const
+        {
+            std::optional<ftk::V2F> out;
+            const models::ImageMapping mapping = _imageMapping(index);
+            if (getZoom() <= 0.0 || !mapping.isValid())
+            {
+                return out;
+            }
+            // The same mapping as the hit test, without the test.
+            out = mapping.clamp(mapping.toImage(_widgetToRender(widgetPos)));
+            return out;
+        }
+
+        Viewport::SourceHit Viewport::_hitTest(const ftk::V2I& widgetPos) const
+        {
+            SourceHit out;
+            if (getZoom() <= 0.0)
+            {
+                return out;
+            }
+            const ftk::V2F render = _widgetToRender(widgetPos);
+            const size_t count = _sourceBoxes().size();
+            for (size_t i = 0; i < count; ++i)
+            {
+                if (!_sourceShown(static_cast<int>(i)))
+                {
+                    continue;
+                }
+                const models::ImageMapping mapping = _imageMapping(static_cast<int>(i));
+                if (!mapping.contains(render))
+                {
+                    continue;
+                }
+                // Render space -> the source's own pixels, unmirrored.
+                // Strokes are stored unmirrored, and follow the image when
+                // the mirror changes.
+                out.index = static_cast<int>(i);
+                out.pos = mapping.toImage(render);
+                out.scale = mapping.scale();
+                out.textView = mapping.textView();
+                if (auto context = getContext())
+                {
+                    out.textView.fontSystem = context->getSystem<ftk::FontSystem>();
+                }
+                break;
+            }
+            return out;
+        }
+
+        ftk::V2F Viewport::_imageToWidget(int index, const ftk::V2F& imagePos) const
+        {
+            const models::ImageMapping mapping = _imageMapping(index);
+            if (!mapping.isValid())
             {
                 return ftk::V2F();
             }
-            // The inverse of the flip in _hitTest: stored image pixels back
-            // to where the mirror shows them.
-            ftk::V2F pos = imagePos;
-            if (p.binding->getDisplayOptions().mirror.x)
-            {
-                pos.x = imageSize.w - pos.x;
-            }
-            if (p.binding->getDisplayOptions().mirror.y)
-            {
-                pos.y = imageSize.h - pos.y;
-            }
-            const float renderX = box.min.x + pos.x * box.w() / static_cast<float>(imageSize.w);
-            const float renderY = box.min.y + pos.y * box.h() / static_cast<float>(imageSize.h);
+            // Stored image pixels back to where the mirror shows them.
+            const ftk::V2F render = mapping.toRender(imagePos);
             const double zoom = getZoom();
             const ftk::V2I& viewPos = getViewPos();
             return ftk::V2F(
-                static_cast<float>(viewPos.x + renderX * zoom),
-                static_cast<float>(viewPos.y + renderY * zoom));
+                static_cast<float>(viewPos.x + render.x * zoom),
+                static_cast<float>(viewPos.y + render.y * zoom));
         }
 
-        void Viewport::_drawBegin(const ftk::V2I& widgetPos)
+        void Viewport::keyPressEvent(ftk::KeyEvent& event)
+        {
+            FTK_P();
+            const ScopeExit liveStrokeScope{ [this] { _liveStrokeUpdate(); } };
+            if (p.textEditing)
+            {
+                // A key with Ctrl or Cmd types nothing, so it is the
+                // application's: a shortcut to another tool, to save, to
+                // play. The text so far is kept first, as when the focus
+                // goes. Ctrl+Alt is AltGr on Windows, which types.
+                const int ctrlCmd =
+                    static_cast<int>(ftk::KeyModifier::Control) |
+                    static_cast<int>(ftk::KeyModifier::Super);
+                const int ctrlAlt =
+                    static_cast<int>(ftk::KeyModifier::Control) |
+                    static_cast<int>(ftk::KeyModifier::Alt);
+                // The editing keys a line edit has are the text's, though:
+                // select all, cut, copy, paste, undo and redo.
+                if (event.key != ftk::Key::Unknown &&
+                    (event.modifiers & ctrlCmd) &&
+                    (event.modifiers & ctrlAlt) != ctrlAlt)
+                {
+                    if (p.textModel->key(event.key, event.modifiers))
+                    {
+                        event.accept = true;
+                        _textSync();
+                        return;
+                    }
+                    _textEnd(true);
+                    tl::ui::Viewport::keyPressEvent(event);
+                    return;
+                }
+                // Every other key is the text's while it is being typed, so
+                // that a letter bound to a shortcut goes into the text and
+                // not to the application.
+                event.accept = true;
+                switch (event.key)
+                {
+                case ftk::Key::Return:
+                    _textEnd(true);
+                    break;
+                case ftk::Key::Escape:
+                    _textEnd(false);
+                    break;
+                default:
+                    // The arrows, Home and End, Backspace and Delete, as a
+                    // line edit has them.
+                    p.textModel->key(event.key, event.modifiers);
+                    _textSync();
+                    break;
+                }
+                return;
+            }
+            if (p.selection.has_value())
+            {
+                switch (event.key)
+                {
+                case ftk::Key::Delete:
+                case ftk::Key::Backspace:
+                    event.accept = true;
+                    p.annotationsModel->removeStroke(
+                        p.selection->sourceId,
+                        p.selection->time,
+                        p.selection->index);
+                    _selectionClear();
+                    return;
+                case ftk::Key::Return:
+                    event.accept = true;
+                    _selectionEditText();
+                    return;
+                case ftk::Key::Escape:
+                    event.accept = true;
+                    _selectionClear();
+                    return;
+                default: break;
+                }
+            }
+            tl::ui::Viewport::keyPressEvent(event);
+        }
+
+        void Viewport::keyFocusEvent(bool value)
+        {
+            tl::ui::Viewport::keyFocusEvent(value);
+            // The keyboard went elsewhere: what was typed is kept.
+            if (!value && _p->textEditing)
+            {
+                _textEnd(true);
+            }
+        }
+
+        void Viewport::textEvent(ftk::TextEvent& event)
+        {
+            FTK_P();
+            const ScopeExit liveStrokeScope{ [this] { _liveStrokeUpdate(); } };
+            if (p.textEditing)
+            {
+                event.accept = true;
+                p.textModel->input(event.text);
+                _textSync();
+                return;
+            }
+            tl::ui::Viewport::textEvent(event);
+        }
+
+        namespace
+        {
+            //! How near a press has to be to take a handle or a stroke, and
+            //! the least an eraser reaches, in pixels at a display scale of
+            //! one: a pointer's, and a fingertip's, which covers far more
+            //! than it hits.
+            const float pointerReach = 8.F;
+            const float fingerReach = 22.F;
+        }
+
+        void Viewport::_drawBegin(const ftk::V2I& widgetPos, bool pen, float pressure)
         {
             FTK_P();
             const SourceHit hit = _hitTest(widgetPos);
@@ -1132,19 +1702,37 @@ namespace djv
             {
                 const auto& drawModel = p.drawModel;
                 p.strokeSource = hit.index;
+                p.strokeTime = p.currentTime;
                 p.stroke = models::ReviewStroke();
+                p.stroke.kind = models::getStrokeKind(drawModel->getTool());
                 p.stroke.color = drawModel->getColor();
-                p.stroke.width = drawModel->getSize();
-                p.stroke.points.push_back(hit.pos);
+                p.stroke.width = models::pictureDrawSize(
+                    drawModel->getSize(),
+                    _imageMapping(hit.index).imageSize.w);
+                models::strokeBegin(p.stroke, hit.pos, pen, pressure);
                 setDrawUpdate();
             }
         }
 
-        void Viewport::_drawContinue(const ftk::V2I& widgetPos)
+        void Viewport::_drawContinue(const ftk::V2I& widgetPos, int modifiers, float pressure)
         {
             FTK_P();
             if (p.strokeSource < 0)
             {
+                return;
+            }
+            if (p.stroke.kind != models::ReviewStrokeKind::Freehand)
+            {
+                // A shape is its first point and wherever the mouse is now,
+                // held inside the picture. With Shift it is held square, or
+                // round, or to a line at a multiple of forty-five degrees.
+                const auto clamped = _imagePosClamped(p.strokeSource, widgetPos);
+                if (!clamped.has_value())
+                {
+                    return;
+                }
+                models::strokeContinue(p.stroke, *clamped, pressure, _isConstrained(modifiers));
+                setDrawUpdate();
                 return;
             }
             const SourceHit hit = _hitTest(widgetPos);
@@ -1154,40 +1742,571 @@ namespace djv
             {
                 return;
             }
-            if (!p.stroke.points.empty())
-            {
-                const ftk::V2F& last = p.stroke.points.back();
-                const float dx = hit.pos.x - last.x;
-                const float dy = hit.pos.y - last.y;
-                // Drop points the mouse barely moved, to keep strokes compact.
-                if (dx * dx + dy * dy < .25F)
-                {
-                    return;
-                }
-            }
-            p.stroke.points.push_back(hit.pos);
+            models::strokeContinue(p.stroke, hit.pos, pressure, false);
             setDrawUpdate();
         }
 
         void Viewport::_drawEnd()
         {
             FTK_P();
-            if (p.strokeSource >= 0 && !p.stroke.points.empty())
+            // A shape wants its second point: a click with no drag is nothing.
+            // Ink and text want one.
+            if (p.strokeSource >= 0 &&
+                p.strokeTime.has_value() &&
+                models::strokeComplete(p.stroke))
             {
+                const auto& active = p.filesModel->getActive();
+                if (p.strokeSource < static_cast<int>(active.size()))
                 {
-                    const auto& active = p.filesModel->getActive();
-                    if (p.strokeSource < static_cast<int>(active.size()))
-                    {
-                        p.annotationsModel->addStroke(
-                            active[p.strokeSource]->id,
-                            *p.currentTime,
-                            p.stroke);
-                    }
+                    p.annotationsModel->addStroke(
+                        active[p.strokeSource]->id,
+                        *p.strokeTime,
+                        p.stroke);
                 }
             }
             p.stroke = models::ReviewStroke();
             p.strokeSource = -1;
+            p.strokeTime.reset();
             setDrawUpdate();
+        }
+
+        void Viewport::_textBegin(const ftk::V2I& widgetPos)
+        {
+            FTK_P();
+            const SourceHit hit = _hitTest(widgetPos);
+            if (hit.index < 0)
+            {
+                return;
+            }
+            const auto& drawModel = p.drawModel;
+            p.strokeSource = hit.index;
+            p.strokeTime = p.currentTime;
+            p.stroke = models::ReviewStroke();
+            p.stroke.kind = models::ReviewStrokeKind::Text;
+            p.stroke.color = drawModel->getColor();
+            const int pictureWidth = _imageMapping(hit.index).imageSize.w;
+            p.stroke.width = models::pictureDrawSize(drawModel->getSize(), pictureWidth);
+            p.stroke.textSize = models::pictureDrawSize(drawModel->getTextSize(), pictureWidth);
+            p.stroke.textBackground = drawModel->isTextBackground();
+            p.stroke.points.push_back(hit.pos);
+            p.textModel = ftk::LineEditModel::create(getContext());
+            p.textEditing = true;
+            // The viewport takes the keyboard only while text is typed into
+            // it: the rest of the time the keys are the application's. The
+            // window has to be told text input is wanted, as a line edit
+            // tells it, or the keys arrive and the characters never do.
+            setAcceptsKeyFocus(true);
+            takeKeyFocus();
+            // Where the text is, then the keyboard: iOS works out how far to
+            // lift the window as the keyboard is asked for, and with the
+            // place told after it the first keyboard covered the text.
+            _textInputAreaUpdate();
+            if (auto window = getWindow())
+            {
+                window->setTextInput(true);
+            }
+            setDrawUpdate();
+        }
+
+        void Viewport::_textInputAreaUpdate()
+        {
+            FTK_P();
+            auto window = getWindow();
+            if (!window || p.strokeSource < 0 || p.stroke.points.empty())
+            {
+                return;
+            }
+            // The text's top left and the height of its line on the screen:
+            // the line, not the font size, which leaves out what hangs below
+            // the baseline, and a large size lost the bottom of its letters
+            // under the keyboard. A little room below it besides.
+            const ftk::V2F& a = p.stroke.points.front();
+            const ftk::V2F top = _imageToWidget(p.strokeSource, a);
+            // The text is sized across, as it is drawn: down differs where
+            // the view stretches the image one way more than the other.
+            const ftk::V2F right = _imageToWidget(
+                p.strokeSource,
+                ftk::V2F(a.x + p.stroke.textSize, a.y));
+            const float size = std::abs(right.x - top.x);
+            float lineHeight = size * 1.4F;
+            if (auto context = getContext())
+            {
+                if (auto fontSystem = context->getSystem<ftk::FontSystem>())
+                {
+                    ftk::FontInfo fontInfo;
+                    fontInfo.size = std::max(1, static_cast<int>(std::round(size)));
+                    lineHeight = fontSystem->getMetrics(fontInfo).lineHeight;
+                }
+            }
+            const ftk::Box2I& g = getGeometry();
+            window->setTextInputArea(ftk::Box2I(
+                g.min.x + static_cast<int>(top.x),
+                g.min.y + static_cast<int>(top.y),
+                1,
+                std::max(1, static_cast<int>(std::round(lineHeight + 8.F * _displayScale())))));
+        }
+
+        void Viewport::_textSync()
+        {
+            FTK_P();
+            p.stroke.text = p.textModel->getText();
+            setDrawUpdate();
+            _liveStrokeUpdate();
+        }
+
+        void Viewport::_liveStrokeUpdate()
+        {
+            FTK_P();
+            std::optional<models::LiveStroke> live;
+            const auto& active = p.filesModel->getActive();
+            if (p.strokeSource >= 0 &&
+                p.strokeSource < static_cast<int>(active.size()) &&
+                p.strokeTime.has_value())
+            {
+                // Drawn or typed: a new stroke, or the selected text written
+                // again in its place.
+                live = models::LiveStroke{
+                    active[p.strokeSource]->id,
+                    *p.strokeTime,
+                    p.stroke,
+                    p.textEditingSelection && p.selection.has_value() ?
+                        std::optional<size_t>(p.selection->index) :
+                        std::nullopt };
+            }
+            else if (p.selection.has_value() && p.moving.has_value())
+            {
+                live = models::LiveStroke{
+                    p.selection->sourceId,
+                    p.selection->time,
+                    *p.moving,
+                    p.selection->index };
+            }
+            if (live.has_value() || p.liveStrokeOwner)
+            {
+                p.liveStrokeOwner = live.has_value();
+                p.annotationsModel->setLiveStroke(live);
+            }
+        }
+
+        bool Viewport::_textPress(const ftk::V2I& widgetPos)
+        {
+            FTK_P();
+            const SourceHit hit = _hitTest(widgetPos);
+            // Within reach on the screen, as a stroke is selected.
+            const float radius = _reach() / std::max(.001F, hit.scale * static_cast<float>(getZoom()));
+            if (hit.index != p.strokeSource ||
+                !models::strokeHit(p.stroke, hit.pos, radius, hit.textView))
+            {
+                return false;
+            }
+            const int cursor = models::textCursorAt(p.stroke, hit.pos, hit.textView);
+            p.textModel->setCursor(cursor);
+            p.textDragStart = cursor;
+            setDrawUpdate();
+            return true;
+        }
+
+        void Viewport::_textDrag(const ftk::V2I& widgetPos)
+        {
+            FTK_P();
+            if (!p.textEditing)
+            {
+                return;
+            }
+            // Held to the text's source, as a drag that leaves the picture
+            // goes on at its edge.
+            const std::optional<ftk::V2F> pos = _imagePosClamped(p.strokeSource, widgetPos);
+            if (!pos.has_value())
+            {
+                return;
+            }
+            models::TextView textView = _imageMapping(p.strokeSource).textView();
+            if (auto context = getContext())
+            {
+                textView.fontSystem = context->getSystem<ftk::FontSystem>();
+            }
+            const int cursor = models::textCursorAt(p.stroke, *pos, textView);
+            p.textModel->setCursor(cursor);
+            p.textModel->setSelection(ftk::LineEditSelection(p.textDragStart, cursor));
+            setDrawUpdate();
+        }
+
+        void Viewport::_textEnd(bool commit)
+        {
+            FTK_P();
+            if (!p.textEditing)
+            {
+                return;
+            }
+            p.textEditing = false;
+            setAcceptsKeyFocus(p.selection.has_value());
+            if (auto window = getWindow())
+            {
+                window->setTextInput(false);
+            }
+            if (p.textEditingSelection)
+            {
+                // The selected text, written again: kept as it is now, or
+                // removed where nothing is left of it, or left as it was.
+                p.textEditingSelection = false;
+                if (commit && p.selection.has_value())
+                {
+                    if (!p.stroke.text.empty())
+                    {
+                        p.annotationsModel->setStroke(
+                            p.selection->sourceId,
+                            p.selection->time,
+                            p.selection->index,
+                            p.stroke);
+                    }
+                    else
+                    {
+                        p.annotationsModel->removeStroke(
+                            p.selection->sourceId,
+                            p.selection->time,
+                            p.selection->index);
+                        _selectionClear();
+                    }
+                }
+                p.stroke = models::ReviewStroke();
+                p.strokeSource = -1;
+                p.strokeTime.reset();
+                setDrawUpdate();
+                return;
+            }
+            if (!commit || p.stroke.text.empty())
+            {
+                p.stroke = models::ReviewStroke();
+                p.strokeSource = -1;
+                p.strokeTime.reset();
+                setDrawUpdate();
+                return;
+            }
+            _drawEnd();
+        }
+
+        void Viewport::_selectPress(const ftk::V2I& widgetPos)
+        {
+            FTK_P();
+            p.handle = -1;
+            // A press on a handle of the selected shape drags that point.
+            if (p.selection.has_value())
+            {
+                const auto strokes = p.annotationsModel->getStrokes(p.selection->sourceId, p.selection->time);
+                if (p.selection->index < strokes.size())
+                {
+                    const auto& stroke = strokes[p.selection->index];
+                    const auto handles = models::strokeHandles(stroke);
+                    for (size_t i = 0; i < handles.size(); ++i)
+                    {
+                        const ftk::V2F s = _imageToWidget(p.selection->source, handles[i]);
+                        const float reach = _reach();
+                        if (std::abs(s.x - widgetPos.x) <= reach &&
+                            std::abs(s.y - widgetPos.y) <= reach)
+                        {
+                            p.handle = static_cast<int>(i);
+                            p.moving = stroke;
+                            setDrawUpdate();
+                            return;
+                        }
+                    }
+                }
+            }
+            const SourceHit hit = _hitTest(widgetPos);
+            std::optional<size_t> found;
+            if (hit.index >= 0 && p.currentTime.has_value())
+            {
+                // Within reach on the screen, whatever the zoom.
+                const double zoom = getZoom();
+                const float radius = _reach() / std::max(.001F, hit.scale * static_cast<float>(zoom));
+                const auto& active = p.filesModel->getActive();
+                if (hit.index < static_cast<int>(active.size()))
+                {
+                    found = p.annotationsModel->findStroke(
+                        active[hit.index]->id,
+                        *p.currentTime,
+                        hit.pos,
+                        radius,
+                        hit.textView);
+                }
+            }
+            if (!found.has_value())
+            {
+                _selectionClear();
+                return;
+            }
+            const auto& active = p.filesModel->getActive();
+            const auto now = std::chrono::steady_clock::now();
+            const bool same =
+                p.selection.has_value() &&
+                p.selection->source == hit.index &&
+                p.selection->index == *found;
+            const bool doubleClick =
+                same &&
+                std::chrono::duration_cast<std::chrono::milliseconds>(now - p.selectPressTime).count() < 400;
+            p.selectPressTime = now;
+            Private::Selection selection;
+            selection.source = hit.index;
+            selection.sourceId = active[hit.index]->id;
+            selection.time = *p.currentTime;
+            selection.index = *found;
+            p.selection = selection;
+            // The keyboard is the selection's: Delete, Return, Escape.
+            setAcceptsKeyFocus(true);
+            takeKeyFocus();
+            if (doubleClick)
+            {
+                _selectionEditText();
+            }
+            else
+            {
+                const auto strokes = p.annotationsModel->getStrokes(selection.sourceId, selection.time);
+                p.moving = strokes[selection.index];
+                p.movePressPos = hit.pos;
+            }
+            setDrawUpdate();
+        }
+
+        void Viewport::_selectMove(const ftk::V2I& widgetPos, int modifiers)
+        {
+            FTK_P();
+            if (!p.selection.has_value() || !p.moving.has_value())
+            {
+                return;
+            }
+            const auto clamped = _imagePosClamped(p.selection->source, widgetPos);
+            if (!clamped.has_value())
+            {
+                return;
+            }
+            const auto strokes = p.annotationsModel->getStrokes(p.selection->sourceId, p.selection->time);
+            if (p.selection->index >= strokes.size())
+            {
+                return;
+            }
+            if (p.handle >= 0)
+            {
+                p.moving = models::moveHandle(
+                    strokes[p.selection->index],
+                    p.handle,
+                    *clamped,
+                    _isConstrained(modifiers));
+                setDrawUpdate();
+                return;
+            }
+            // The stroke stops at the edge of the picture rather than
+            // leaving it.
+            ftk::Size2I imageSize;
+            const auto& video = p.videoFrames[p.selection->source];
+            if (!video.layers.empty() && video.layers[0].image)
+            {
+                imageSize = video.layers[0].image->getSize();
+            }
+            models::TextView textView = _imageMapping(p.selection->source).textView();
+            if (auto context = getContext())
+            {
+                textView.fontSystem = context->getSystem<ftk::FontSystem>();
+            }
+            p.moving = models::moveStroke(
+                strokes[p.selection->index],
+                ftk::V2F(clamped->x - p.movePressPos.x, clamped->y - p.movePressPos.y),
+                imageSize,
+                textView);
+            setDrawUpdate();
+        }
+
+        void Viewport::_selectRelease(bool cancel)
+        {
+            FTK_P();
+            if (p.selection.has_value() && p.moving.has_value() && !cancel)
+            {
+                // One undo step for the move; a press that did not move
+                // changes nothing.
+                p.annotationsModel->setStroke(
+                    p.selection->sourceId,
+                    p.selection->time,
+                    p.selection->index,
+                    *p.moving);
+            }
+            p.moving.reset();
+            p.handle = -1;
+            setDrawUpdate();
+        }
+
+        void Viewport::_selectionClear()
+        {
+            FTK_P();
+            if (p.textEditingSelection)
+            {
+                _textEnd(true);
+            }
+            if (p.selection.has_value())
+            {
+                p.selection.reset();
+                p.moving.reset();
+                if (!p.textEditing)
+                {
+                    setAcceptsKeyFocus(false);
+                }
+                setDrawUpdate();
+            }
+        }
+
+        void Viewport::_selectionEditText()
+        {
+            FTK_P();
+            if (!p.selection.has_value() || p.textEditing)
+            {
+                return;
+            }
+            const auto strokes = p.annotationsModel->getStrokes(p.selection->sourceId, p.selection->time);
+            if (p.selection->index >= strokes.size() ||
+                strokes[p.selection->index].kind != models::ReviewStrokeKind::Text)
+            {
+                return;
+            }
+            p.moving.reset();
+            p.strokeSource = p.selection->source;
+            p.strokeTime = p.selection->time;
+            p.stroke = strokes[p.selection->index];
+            // The caret at the end, where more would be typed.
+            p.textModel = ftk::LineEditModel::create(getContext(), p.stroke.text);
+            p.textModel->setCursor(static_cast<int>(p.stroke.text.size()));
+            p.textEditing = true;
+            p.textEditingSelection = true;
+            setAcceptsKeyFocus(true);
+            takeKeyFocus();
+            // Where this text is, not where the last was; see _textBegin().
+            _textInputAreaUpdate();
+            if (auto window = getWindow())
+            {
+                window->setTextInput(true);
+            }
+            setDrawUpdate();
+        }
+
+        void Viewport::_selectionUpdate(const std::function<void(models::ReviewStroke&)>& change)
+        {
+            FTK_P();
+            if (!p.selection.has_value() || p.moving.has_value() || p.textEditing)
+            {
+                return;
+            }
+            const auto strokes = p.annotationsModel->getStrokes(p.selection->sourceId, p.selection->time);
+            if (p.selection->index >= strokes.size())
+            {
+                return;
+            }
+            models::ReviewStroke stroke = strokes[p.selection->index];
+            change(stroke);
+            p.annotationsModel->setStroke(
+                p.selection->sourceId,
+                p.selection->time,
+                p.selection->index,
+                stroke);
+        }
+
+        std::optional<models::WipeWidget> Viewport::_wipeWidget()
+        {
+            FTK_P();
+            std::optional<models::WipeWidget> out;
+            if (tl::Compare::Wipe == p.compare && p.wipeHandles)
+            {
+                const auto boxes = _sourceBoxes();
+                if (!boxes.empty())
+                {
+                    const ftk::Box2I& g = getGeometry();
+                    const ftk::V2I& viewPos = getViewPos();
+                    out = models::getWipeWidget(
+                        getCompareOptions(),
+                        boxes.front(),
+                        ftk::V2F(g.min.x + viewPos.x, g.min.y + viewPos.y),
+                        static_cast<float>(getZoom()),
+                        wipeDiskRadius * _displayScale());
+                }
+            }
+            return out;
+        }
+
+        models::WipeHandle Viewport::_wipeHandle(const ftk::V2I& windowPos)
+        {
+            FTK_P();
+            models::WipeHandle out = models::WipeHandle::None;
+            if (const auto widget = _wipeWidget())
+            {
+                out = models::getWipeHandle(
+                    *widget,
+                    ftk::V2F(windowPos.x, windowPos.y),
+                    (p.touchInput ? wipeTouchReach : wipePointerReach) * _displayScale());
+            }
+            return out;
+        }
+
+        void Viewport::_wipeMove(const ftk::V2I& windowPos, int modifiers)
+        {
+            FTK_P();
+            const auto widget = _wipeWidget();
+            const auto boxes = _sourceBoxes();
+            if (!widget.has_value() || boxes.empty())
+            {
+                return;
+            }
+            const ftk::V2F pos(windowPos.x, windowPos.y);
+            auto options = p.filesModel->getCompareOptions();
+            if (models::WipeHandle::Rotate == p.wipeDrag)
+            {
+                // Held while the pointer crosses the middle, where the
+                // angle swings fast.
+                if (models::isWipeTurnHeld(*widget, pos))
+                {
+                    return;
+                }
+                // Turned from where the ring was taken, Shift stepping it
+                // by 45 degrees as it holds a shape square; the pointer is
+                // either end of the seam, so coming out of the middle on
+                // the far side carries on rather than turning it half way
+                // round.
+                options.wipeRotation = models::getWipeRotationNearest(
+                    models::getWipeRotationDrag(
+                        p.wipePress.wipeRotation,
+                        widget->center,
+                        p.wipeGrabPos,
+                        pos,
+                        modifiers & static_cast<int>(ftk::KeyModifier::Shift)),
+                    options.wipeRotation);
+            }
+            else
+            {
+                const ftk::Box2I& g = getGeometry();
+                const ftk::V2I& viewPos = getViewPos();
+                options.wipeCenter = models::getWipeCenter(
+                    ftk::V2F(pos.x - p.wipeGrab.x, pos.y - p.wipeGrab.y),
+                    boxes.front(),
+                    ftk::V2F(g.min.x + viewPos.x, g.min.y + viewPos.y),
+                    static_cast<float>(getZoom()));
+            }
+            p.filesModel->setCompareOptions(options);
+        }
+
+        float Viewport::_displayScale()
+        {
+            if (auto window = getWindow())
+            {
+                return window->getDisplayScale();
+            }
+            return 1.F;
+        }
+
+        float Viewport::_reach()
+        {
+            return (_p->touchInput ? fingerReach : pointerReach) * _displayScale();
+        }
+
+        bool Viewport::_isConstrained(int modifiers) const
+        {
+            return
+                (modifiers & static_cast<int>(ftk::KeyModifier::Shift)) ||
+                _p->drawModel->isConstrain();
         }
 
         void Viewport::_erase(const ftk::V2I& widgetPos)
@@ -1203,12 +2322,33 @@ namespace djv
                 if (hit.index < static_cast<int>(active.size()))
                 {
                     // The eraser removes whole strokes it touches; its reach
-                    // follows the tool size.
+                    // follows the tool size, and is never less than a
+                    // fingertip's for a finger.
+                    float radius = models::pictureDrawSize(
+                        p.drawModel->getSize(),
+                        _imageMapping(hit.index).imageSize.w);
+                    if (p.touchInput)
+                    {
+                        radius = models::eraserRadius(
+                            radius,
+                            _reach(),
+                            hit.scale * static_cast<float>(getZoom()));
+                    }
+                    const size_t before = p.annotationsModel->getStrokes(
+                        active[hit.index]->id,
+                        *p.currentTime).size();
                     p.annotationsModel->eraseStrokes(
                         active[hit.index]->id,
                         *p.currentTime,
                         hit.pos,
-                        p.drawModel->getSize());
+                        radius,
+                        hit.textView);
+                    if (p.annotationsModel->getStrokes(
+                        active[hit.index]->id,
+                        *p.currentTime).size() < before)
+                    {
+                        ++p.eraseSteps;
+                    }
                 }
             }
         }
@@ -1219,7 +2359,6 @@ namespace djv
             FTK_P();
 
             const ftk::Box2I& g = getGeometry();
-            const double zoom = getZoom();
             const auto& active = p.filesModel->getActive();
 
             // Keep the overlay inside the viewport: a stroke zoomed past the
@@ -1228,41 +2367,6 @@ namespace djv
             const ftk::Box2I clipRectPrev = event.render->getClipRect();
             event.render->setClipRectEnabled(true);
             event.render->setClipRect(ftk::intersect(g, clipRectPrev));
-
-            // Draw a stroke, converting the stored image pixels back to the
-            // screen so it tracks the zoom, the pan and the comparison mode.
-            auto drawStroke = [this, &event, &g, zoom](
-                int index,
-                const models::ReviewStroke& stroke,
-                float scale)
-            {
-                // Nowhere to draw until the picture is there: a review
-                // opened has its strokes before its first frame, and without
-                // the picture every point fell on the corner of the view, a
-                // stroke as wide as the zoom made it, and the view flashed
-                // with its color.
-                if (stroke.points.empty() || !_hasPicture(index))
-                {
-                    return;
-                }
-                // To the screen first, then smooth and thicken there, so the
-                // curve stays smooth at any zoom.
-                std::vector<ftk::V2F> path;
-                path.reserve(stroke.points.size());
-                for (const auto& point : stroke.points)
-                {
-                    ftk::V2F p = _imageToWidget(index, point);
-                    p.x += g.min.x;
-                    p.y += g.min.y;
-                    path.push_back(p);
-                }
-                const float width = std::max(1.F, stroke.width * scale * static_cast<float>(zoom));
-                // Thin the captured points before smoothing, then subdivide:
-                // clustered controls are what make the spline overshoot.
-                event.render->drawMesh(
-                    models::strokeMesh(models::smoothPath(models::simplifyPath(path, 3.F), 12), width),
-                    stroke.color);
-            };
 
             const auto boxes = _sourceBoxes();
             auto sourceScale = [this, &boxes](int index) -> float
@@ -1282,122 +2386,291 @@ namespace djv
                 const int w = video.layers[0].image->getSize().w;
                 return w > 0 ? boxes[index].w() / static_cast<float>(w) : 1.F;
             };
-
-            // APFX: the guides, under the drawings, over each picture shown.
-            if (p.guides.maskAspect > 0.F || p.guides.actionSafe || p.guides.titleSafe)
+            auto sourceIndex = [&active](const std::string& id) -> int
             {
-                for (size_t index = 0; index < p.videoFrames.size(); ++index)
+                for (size_t i = 0; i < active.size(); ++i)
                 {
-                    const int i = static_cast<int>(index);
-                    if (!_hasPicture(i) || !tl::isShown(p.compare, index))
-                        continue;
-                    const auto& video = p.videoFrames[index];
-                    if (video.layers.empty() || !video.layers[0].image)
-                        continue;
-                    const ftk::Size2I size = video.layers[0].image->getSize();
-                    const ftk::V2F a = _imageToWidget(i, ftk::V2F(0.F, 0.F));
-                    const ftk::V2F b = _imageToWidget(i, ftk::V2F(size.w, size.h));
-                    const float x0 = std::min(a.x, b.x) + g.min.x;
-                    const float x1 = std::max(a.x, b.x) + g.min.x;
-                    const float y0 = std::min(a.y, b.y) + g.min.y;
-                    const float y1 = std::max(a.y, b.y) + g.min.y;
-                    const float w = x1 - x0;
-                    const float h = y1 - y0;
-                    if (w < 2.F || h < 2.F)
-                        continue;
-
-                    // The active frame: the picture, or the part of it the
-                    // mask leaves.
-                    float fx0 = x0, fx1 = x1, fy0 = y0, fy1 = y1;
-                    if (p.guides.maskAspect > 0.F)
+                    if (active[i]->id == id)
                     {
-                        const float aspect = w / h;
-                        const ftk::Color4F maskColor(0.F, 0.F, 0.F, p.guides.maskOpacity);
-                        if (p.guides.maskAspect > aspect)
-                        {
-                            const float mh = w / p.guides.maskAspect;
-                            fy0 = y0 + (h - mh) / 2.F;
-                            fy1 = fy0 + mh;
-                            event.render->drawRect(
-                                ftk::Box2I(x0, y0, w, std::max(0.F, fy0 - y0)), maskColor);
-                            event.render->drawRect(
-                                ftk::Box2I(x0, fy1, w, std::max(0.F, y1 - fy1)), maskColor);
-                        }
-                        else if (p.guides.maskAspect < aspect)
-                        {
-                            const float mw = h * p.guides.maskAspect;
-                            fx0 = x0 + (w - mw) / 2.F;
-                            fx1 = fx0 + mw;
-                            event.render->drawRect(
-                                ftk::Box2I(x0, y0, std::max(0.F, fx0 - x0), h), maskColor);
-                            event.render->drawRect(
-                                ftk::Box2I(fx1, y0, std::max(0.F, x1 - fx1), h), maskColor);
-                        }
-                    }
-
-                    auto outline = [&event](float l, float t, float r, float bt, const ftk::Color4F& color)
-                    {
-                        const int lw = 1;
-                        event.render->drawRect(ftk::Box2I(l, t, r - l, lw), color);
-                        event.render->drawRect(ftk::Box2I(l, bt - lw, r - l, lw), color);
-                        event.render->drawRect(ftk::Box2I(l, t, lw, bt - t), color);
-                        event.render->drawRect(ftk::Box2I(r - lw, t, lw, bt - t), color);
-                    };
-                    const float fw = fx1 - fx0;
-                    const float fh = fy1 - fy0;
-                    if (p.guides.maskAspect > 0.F && p.guides.maskLine)
-                    {
-                        outline(fx0, fy0, fx1, fy1, ftk::Color4F(1.F, 1.F, 1.F, .5F));
-                    }
-                    if (p.guides.actionSafe)
-                    {
-                        outline(fx0 + fw * .05F, fy0 + fh * .05F, fx1 - fw * .05F, fy1 - fh * .05F,
-                            ftk::Color4F(1.F, .85F, .2F, .8F));
-                    }
-                    if (p.guides.titleSafe)
-                    {
-                        outline(fx0 + fw * .1F, fy0 + fh * .1F, fx1 - fw * .1F, fy1 - fh * .1F,
-                            ftk::Color4F(.3F, .8F, 1.F, .8F));
+                        return static_cast<int>(i);
                     }
                 }
-            }
+                return -1;
+            };
 
-            // The strokes already committed on this frame.
+            // The strokes already committed: this frame's, and faded, the
+            // frames' on either side where the onion skin is on.
             const auto& annotations = p.annotationsModel->getAnnotations();
+            std::optional<models::LiveStroke> live;
+            if (!p.liveStrokeOwner)
+            {
+                live = p.annotationsModel->getLiveStroke();
+                if (live.has_value() && !models::sameTime(live->time, p.currentTime))
+                {
+                    live.reset();
+                }
+            }
+            // The frames the onion skin shows, by frame or by the nearest
+            // drawn frames, the nearest strongest.
+            std::vector<models::OnionSkinFrame> onion;
+            if (p.currentTime.has_value() && p.drawModel->isOnionSkin())
+            {
+                std::vector<OTIO_NS::RationalTime> drawn;
+                for (const auto& annotation : annotations)
+                {
+                    if (annotation.time.has_value() && !annotation.strokes.empty())
+                    {
+                        drawn.push_back(*annotation.time);
+                    }
+                }
+                onion = models::getOnionSkinFrames(
+                    *p.currentTime,
+                    drawn,
+                    p.drawModel->getOnionSkinFrames(),
+                    p.drawModel->getOnionSkinMode());
+            }
             for (const auto& annotation : annotations)
             {
-                if (!models::sameTime(annotation.time, p.currentTime))
+                const float alpha = models::getOnionSkinAlpha(onion, p.currentTime, annotation.time);
+                if (alpha <= 0.F)
                 {
                     continue;
                 }
-                int index = -1;
-                for (size_t i = 0; i < active.size(); ++i)
-                {
-                    if (active[i]->id == annotation.sourceId)
-                    {
-                        index = static_cast<int>(i);
-                        break;
-                    }
-                }
+                const int index = sourceIndex(annotation.sourceId);
                 if (index < 0 || !_sourceShown(index))
                 {
                     continue;
                 }
                 const float scale = sourceScale(index);
-                for (const auto& stroke : annotation.strokes)
+                const bool selectedHere =
+                    p.selection.has_value() &&
+                    p.selection->source == index &&
+                    models::sameTime(annotation.time, p.selection->time);
+                for (size_t i = 0; i < annotation.strokes.size(); ++i)
                 {
-                    drawStroke(index, stroke, scale);
+                    const auto& stroke = annotation.strokes[i];
+                    const bool selected = selectedHere && p.selection->index == i;
+                    // The stroke another view is moving or writing again is
+                    // drawn from the live stroke, where it is now.
+                    if (live.has_value() &&
+                        live->replaces.has_value() &&
+                        *live->replaces == i &&
+                        live->sourceId == annotation.sourceId &&
+                        models::sameTime(live->time, annotation.time))
+                    {
+                        continue;
+                    }
+                    // A stroke being moved or written again is drawn from
+                    // the copy below, not from here.
+                    if (selected && (p.moving.has_value() || p.textEditingSelection))
+                    {
+                        continue;
+                    }
+                    _drawStroke(event, index, stroke, scale, alpha, models::TextCaret());
+                    if (selected)
+                    {
+                        _drawSelection(event, index, stroke, scale);
+                    }
                 }
             }
 
-            // The stroke currently under the cursor.
+            // What another view is drawing, moving or typing, as it goes;
+            // this view draws its own from its own state below.
+            if (live.has_value())
+            {
+                const int index = sourceIndex(live->sourceId);
+                if (index >= 0 && _sourceShown(index))
+                {
+                    _drawStroke(event, index, live->stroke, sourceScale(index), 1.F, models::TextCaret());
+                }
+            }
+
+            // The stroke being moved.
+            if (p.selection.has_value() && p.moving.has_value())
+            {
+                _drawStroke(event, p.selection->source, *p.moving, sourceScale(p.selection->source), 1.F, models::TextCaret());
+                _drawSelection(event, p.selection->source, *p.moving, sourceScale(p.selection->source));
+            }
+
+            // The stroke under the cursor, or the text being typed.
             if (p.strokeSource >= 0)
             {
-                drawStroke(p.strokeSource, p.stroke, sourceScale(p.strokeSource));
+                models::TextCaret caret;
+                if (p.textEditing && p.textModel)
+                {
+                    caret.cursor = p.textModel->getCursor();
+                    const ftk::LineEditSelection& selection = p.textModel->getSelection();
+                    if (selection.isValid())
+                    {
+                        caret.selectionMin = selection.min();
+                        caret.selectionMax = selection.max();
+                    }
+                }
+                _drawStroke(event, p.strokeSource, p.stroke, sourceScale(p.strokeSource), 1.F, caret);
+            }
+
+            // The wipe's handles, over the drawings.
+            const auto widget = _wipeWidget();
+            if (widget.has_value() && p.wipeOpacity > 0.F)
+            {
+                drawWipe(
+                    event.render,
+                    event.fontSystem,
+                    event.style->getFont(ftk::FontType::Bold, event.displayScale),
+                    *widget,
+                    event.displayScale,
+                    p.wipeHover,
+                    p.wipeDrag,
+                    p.wipeOpacity);
             }
 
             event.render->setClipRectEnabled(clipRectEnabledPrev);
             event.render->setClipRect(clipRectPrev);
+        }
+
+        void Viewport::_mouseBindingsUpdate()
+        {
+            FTK_P();
+            const models::MouseSettings& value = p.mouseSettings;
+            // The tool, when one is set, takes the plain left
+            // button, and any other action bound to that gives
+            // it up; the rest keep their bindings, so the
+            // modifier keys still work beside the tool.
+            // Drawing, while it is on, owns the plain left button the same
+            // way a tool does (see mousePressEvent): no tool takes it, and
+            // any action bound to it gives it up. The app turns the tool
+            // off when drawing is turned on; this holds whatever the order.
+            const bool drawing = p.drawModel->isEnabled();
+            const auto binding = [&value, drawing](models::MouseAction action, models::MouseTool tool)
+            {
+                models::MouseActionBinding out;
+                const auto i = value.bindings.find(action);
+                if (i != value.bindings.end())
+                {
+                    out = i->second;
+                }
+                if (drawing)
+                {
+                    if (ftk::MouseButton::Left == out.button &&
+                        ftk::KeyModifier::None == out.modifier)
+                    {
+                        out = models::MouseActionBinding();
+                    }
+                }
+                else if (models::MouseTool::None != value.tool)
+                {
+                    if (tool == value.tool)
+                    {
+                        out = models::MouseActionBinding(ftk::MouseButton::Left);
+                    }
+                    else if (ftk::MouseButton::Left == out.button &&
+                        ftk::KeyModifier::None == out.modifier)
+                    {
+                        out = models::MouseActionBinding();
+                    }
+                }
+                return out;
+            };
+            auto b = binding(models::MouseAction::PanView, models::MouseTool::PanView);
+            setPanBinding(b.button, b.modifier);
+            b = binding(models::MouseAction::CompareWipe, models::MouseTool::CompareWipe);
+            setWipeBinding(b.button, b.modifier);
+            b = binding(models::MouseAction::Pick, models::MouseTool::Pick);
+            setPickBinding(b.button, b.modifier);
+            p.frameShuttleBinding = binding(models::MouseAction::FrameShuttle, models::MouseTool::FrameShuttle);
+            p.frameShuttleScale = value.frameShuttleScale;
+            // Here with the other mouse settings rather than set by the
+            // main window, which left a secondary window's viewport
+            // zooming at the default scale.
+            setMouseWheelScale(value.wheelScale);
+            auto j = value.wheelBindings.find(models::WheelAction::Zoom);
+            setWheelZoomBinding(j != value.wheelBindings.end() ?
+                j->second :
+                ftk::KeyModifier::None);
+            j = value.wheelBindings.find(models::WheelAction::Scrub);
+            setWheelScrubBinding(j != value.wheelBindings.end() ?
+                j->second :
+                ftk::KeyModifier::Control);
+        }
+
+        void Viewport::_drawStroke(
+            const ftk::DrawEvent& event,
+            int index,
+            const models::ReviewStroke& stroke,
+            float scale,
+            float alpha,
+            const models::TextCaret& caret)
+        {
+            // Nowhere to draw until the picture is there: a review opened
+            // has its strokes before its first frame, and without the
+            // picture's box every point fell on the corner of the view, a
+            // stroke as wide as the zoom made it, and the view flashed
+            // with its color.
+            if (!_imageMapping(index).isValid())
+            {
+                return;
+            }
+            const ftk::Box2I& g = getGeometry();
+            models::drawStroke(
+                event.render,
+                event.fontSystem,
+                stroke,
+                [this, index, &g](const ftk::V2F& point)
+                {
+                    ftk::V2F out = _imageToWidget(index, point);
+                    out.x += g.min.x;
+                    out.y += g.min.y;
+                    return out;
+                },
+                scale * static_cast<float>(getZoom()),
+                alpha,
+                caret);
+        }
+
+        void Viewport::_drawSelection(
+            const ftk::DrawEvent& event,
+            int index,
+            const models::ReviewStroke& stroke,
+            float scale)
+        {
+            if (!_imageMapping(index).isValid())
+            {
+                return;
+            }
+            const ftk::Box2I& g = getGeometry();
+            models::drawSelection(
+                event.render,
+                event.fontSystem,
+                stroke,
+                [this, index, &g](const ftk::V2F& point)
+                {
+                    ftk::V2F out = _imageToWidget(index, point);
+                    out.x += g.min.x;
+                    out.y += g.min.y;
+                    return out;
+                },
+                scale * static_cast<float>(getZoom()),
+                _displayScale());
+        }
+
+        void Viewport::_frameStoreUpdate()
+        {
+            FTK_P();
+            p.storedFrame.reset();
+            if (auto filesModel = p.filesModel)
+            {
+                p.storedFrame = filesModel->getCompareFrameStore();
+            }
+            setHeldFrame(p.storedFrame);
+            p.videoFrames = tl::withHeldFrame(p.playerVideoFrames, p.storedFrame);
+            p.videoFramesSize = p.videoFrames.size();
+            // The observers run as they are made, before the binding is.
+            if (!p.binding)
+                return;
+            p.binding->setVideoFramesSize(p.videoFrames.size());
+            _selectionClear();
+            _compareUpdate();
+            setDrawUpdate();
         }
 
         void Viewport::_compareUpdate()
@@ -1407,8 +2680,11 @@ namespace djv
             // draws anything, and an empty picture is the one thing a black
             // frame, an unreadable file and a comparison out of sync all look
             // like as well.
+            // A stored frame is B, and the warnings about B files do not apply
+            // to it. What is shown is said off the picture, in the status
+            // bar, and its name in the Files tool (#627).
             std::string s;
-            if (p.compare != tl::Compare::None)
+            if (p.compare != tl::Compare::None && !p.storedFrame.has_value())
             {
                 if (p.videoFramesSize < 2)
                 {
@@ -1475,118 +2751,80 @@ namespace djv
         {
             FTK_P();
 
-            // For a sequence, the image on screen rather than the
-            // pattern: which frame a picture came from is the question a
-            // sequence of renders gets asked. Sequence time is the frame
-            // number, so the value is the name (#490).
-            std::string s =
-                p.path.isSeq() && p.currentTime.has_value() ?
-                p.path.getFrame(static_cast<int64_t>(p.currentTime->value())) :
-                p.path.getFileName();
-            p.fileNameLabel->setText(!s.empty() ? s : "(No file)");
-            ftk::setScreenshotTag(p.fileNameLabel, "View.HUD.FileName");
-
-            std::vector<std::string> info;
-            if (!p.ioInfo.video.empty())
+            // The lines are the models', shared with the iPad.
+            models::HUDData data;
+            data.path = p.path;
+            data.ioInfo = p.ioInfo;
+            data.videoLayer = p.videoLayer;
+            data.decodedSize = models::getHUDDecodedSize(p.videoFrames);
+            // The frame's own time, as the time counter has it, where the
+            // timeline's is not it: a sequence read with its missing frames
+            // left out counts only the frames it has, and the 25th of them
+            // was named as the file 24 after the first, at that time.
+            std::optional<OTIO_NS::RationalTime> time = p.currentTime;
+            if (auto player = getPlayer())
             {
-                info.push_back(std::string(ftk::Format("V: {0}").
-                    arg(ftk::getLabel(
-                        tl::getVideoInfo(p.ioInfo, p.videoLayer)))));
-            }
-            if (p.ioInfo.audio.isValid())
-            {
-                info.push_back(std::string(ftk::Format("A: {0}").
-                    arg(tl::getLabel(p.ioInfo.audio, true))));
-            }
-            p.infoLabel->setText(ftk::join(info, ", "));
-            p.infoLabel->setVisible(!info.empty());
-            ftk::setScreenshotTag(p.infoLabel, "View.HUD.Info");
-
-            // What is actually rendered, which the pixel aspect ratio and the
-            // aspect ratio override can both move away from the media size
-            // reported above. The effective pixel aspect ratio is taken back
-            // out of the render size rather than read from either source, so
-            // it holds whether it came from the media or from an override.
-            s = std::string();
-            if (!p.ioInfo.video.empty())
-            {
-                const ftk::ImageInfo& videoInfo = p.ioInfo.video[0];
-                const ftk::Size2I renderSize = tl::getRenderSize(
-                    videoInfo,
-                    p.binding->getDisplayOptions().aspectRatio);
-                if (renderSize.isValid() && videoInfo.size.w > 0)
+                const auto& timeline = player->getTimeline();
+                if (time.has_value() && timeline && timeline->isMediaTimeContinuous())
                 {
-                    const float pixelAspectRatio =
-                        renderSize.w / static_cast<float>(videoInfo.size.w);
-                    s = ftk::Format("Render: {0}x{1}:{2}").
-                        arg(renderSize.w).
-                        arg(renderSize.h).
-                        arg(ftk::aspectRatio(renderSize), 2);
-                    // Square pixels are the common case and add nothing.
-                    if (std::fabs(pixelAspectRatio - 1.F) > 0.001F)
+                    if (const auto mediaTime = timeline->getMediaTime(*time))
                     {
-                        s += ftk::Format(", PAR: {0}").
-                            arg(pixelAspectRatio, 2);
+                        time = mediaTime;
                     }
                 }
             }
+            data.currentTime = time;
+            if (auto timeUnitsModel = p.timeUnitsModel.lock())
+            {
+                data.timeLabel = timeUnitsModel->getLabel(time);
+            }
+            data.fps = p.fps;
+            data.droppedFrames = p.droppedFrames;
+            data.missing = p.missing;
+            data.heldFrom = p.heldFrom;
+            p.missingWidth = std::max(
+                p.missingWidth,
+                models::getHUDMissingText(data).size());
+            data.missingWidth = p.missingWidth;
+            data.cacheInfo = p.cacheInfo;
+            if (p.binding)
+            {
+                data.aspectRatio = p.binding->getDisplayOptions().aspectRatio;
+            }
+            data.lutOptions = getLUTOptions();
+            data.viewZoom = p.viewZoom;
+
+            p.fileNameLabel->setText(models::getHUDText(models::HUDItem::FileName, data));
+            ftk::setScreenshotTag(p.fileNameLabel, "View.HUD.FileName");
+
+            std::string s = models::getHUDText(models::HUDItem::Info, data);
+            p.infoLabel->setText(s);
+            p.infoLabel->setVisible(!s.empty());
+            ftk::setScreenshotTag(p.infoLabel, "View.HUD.Info");
+
+            s = models::getHUDText(models::HUDItem::Render, data);
             p.renderLabel->setText(s);
             p.renderLabel->setVisible(!s.empty());
             ftk::setScreenshotTag(p.renderLabel, "View.HUD.Render");
 
-            // Which LUT is on, by its file name: two that look alike are
-            // otherwise only told apart in the color tool (#921).
-            const tl::LUTOptions& lutOptions = getLUTOptions();
-            p.lutLabel->setText(ftk::Format("LUT: {0}").arg(
-                lutOptions.enabled && !lutOptions.fileName.empty() ?
-                ftk::Path(lutOptions.fileName).getFileName() :
-                std::string("-")));
+            p.lutLabel->setText(models::getHUDText(models::HUDItem::LUT, data));
             ftk::setScreenshotTag(p.lutLabel, "View.HUD.LUT");
 
-            s = std::string();
-            if (auto timeUnitsModel = p.timeUnitsModel.lock())
-            {
-                s = timeUnitsModel->getLabel(p.currentTime);
-            }
-            std::string missing;
-            if (p.missing)
-            {
-                // Said rather than only drawn, so which frame is standing in
-                // is known and not merely that one is.
-                missing = p.heldFrom.has_value() ?
-                    ftk::Format(", held from {0}").
-                        arg(p.heldFrom.value()).str() :
-                    ", missing";
-            }
-            // Frames per second and frames dropped are about video, and a
-            // file without any has neither -- reporting none and an
-            // ever-growing count of what was never going to arrive reads as
-            // a fault rather than as an absence.
-            std::string timeText = ftk::Format("Time: {0}{1}").
-                arg(s).
-                arg(missing);
-            if (!p.ioInfo.video.empty())
-            {
-                timeText = ftk::Format("Time: {0}, {1} FPS, {2} dropped{3}").
-                    arg(s).
-                    arg(p.fps, 2, 6).
-                    arg(static_cast<int>(p.droppedFrames), 3).
-                    arg(missing);
-            }
-            p.timeLabel->setText(timeText);
+            p.timeLabel->setText(models::getHUDText(models::HUDItem::Time, data));
             ftk::setScreenshotTag(p.timeLabel, "View.HUD.Time");
 
-            p.viewZoomLabel->setText(ftk::Format("Zoom: {0}").
-                arg(p.viewZoom, 2, 6));
+            p.viewZoomLabel->setText(models::getHUDText(models::HUDItem::ViewZoom, data));
             ftk::setScreenshotTag(p.viewZoomLabel, "View.HUD.ViewZoom");
 
             const auto& colorSample = observeColorSample()->get();
             const auto& pick = observePick()->get();
             p.colorPickerSwatch->setColor(
-                colorSample.has_value() ? colorSample.value() : ftk::Color4F());
+                colorSample.has_value() ?
+                    getColorSampleDisplay(colorSample.value()) :
+                    ftk::Color4F());
             // The HUD sits under the pointer, so a line that changes width
             // as values come and go moves exactly where the eye is. The
-            // widths hold a sign and two digits, so the ordinary zero to one
+            // widths hold a sign and three places, so the ordinary zero to one
             // range and a little either side of it do not move the line;
             // beyond that the field grows, as it did before. Without a
             // sample -- every time the pointer leaves the image -- the line
@@ -1594,16 +2832,16 @@ namespace djv
             // sample: the HUD font is monospaced, so the same number of
             // characters is the same width. A dash in every field kept the
             // width too, but read as four missing values rather than none.
-            const int colorWidth = 5;
+            const int colorWidth = 6;
             const int pickWidth = 4;
             const std::string colorPickerFormat =
                 "Color: {0} {1} {2} {3}, Pixel: {4}, {5}";
             const size_t colorPickerWidth =
                 ftk::Format(colorPickerFormat).
-                arg(0.F, 2, colorWidth).
-                arg(0.F, 2, colorWidth).
-                arg(0.F, 2, colorWidth).
-                arg(0.F, 2, colorWidth).
+                arg(0.F, 3, colorWidth).
+                arg(0.F, 3, colorWidth).
+                arg(0.F, 3, colorWidth).
+                arg(0.F, 3, colorWidth).
                 arg(0, pickWidth).
                 arg(0, pickWidth).str().size();
             std::string colorPickerText = "Color: -, Pixel: -";
@@ -1614,10 +2852,10 @@ namespace djv
             {
                 colorPickerText =
                     ftk::Format(colorPickerFormat).
-                    arg(colorSample.value().r, 2, colorWidth).
-                    arg(colorSample.value().g, 2, colorWidth).
-                    arg(colorSample.value().b, 2, colorWidth).
-                    arg(colorSample.value().a, 2, colorWidth).
+                    arg(colorSample.value().r, 3, colorWidth).
+                    arg(colorSample.value().g, 3, colorWidth).
+                    arg(colorSample.value().b, 3, colorWidth).
+                    arg(colorSample.value().a, 3, colorWidth).
                     arg(pick.value().x, pickWidth).
                     arg(pick.value().y, pickWidth);
             }
@@ -1625,20 +2863,7 @@ namespace djv
             ftk::setScreenshotTag(p.colorPickerLabel, "View.HUD.ColorPicker");
             ftk::setScreenshotTag(p.colorPickerSwatch, "View.HUD.ColorPickerSwatch");
 
-            std::vector<std::string> cache;
-            if (!p.ioInfo.video.empty())
-            {
-                cache.push_back(std::string(ftk::Format("{0}% V").
-                    arg(static_cast<int>(p.cacheInfo.videoPercentage), 3)));
-            }
-            if (p.ioInfo.audio.isValid())
-            {
-                cache.push_back(std::string(ftk::Format("{0}% A").
-                    arg(static_cast<int>(p.cacheInfo.audioPercentage), 3)));
-            }
-            s = !cache.empty() ?
-                std::string(ftk::Format("Cache: {0}").arg(ftk::join(cache, ", "))) :
-                std::string();
+            s = models::getHUDText(models::HUDItem::Cache, data);
             p.cacheLabel->setText(s);
             p.cacheLabel->setVisible(!s.empty());
             ftk::setScreenshotTag(p.cacheLabel, "View.HUD.Cache");

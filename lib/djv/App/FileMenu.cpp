@@ -5,10 +5,18 @@
 
 #include <djv/App/App.h>
 #include <djv/App/FileActions.h>
+#include <djv/App/RecentLabels.h>
 #include <djv/Models/RecentFilesModel.h>
 
 #include <tlRender/Timeline/Util.h>
 #include <tlRender/IO/System.h>
+
+#include <filesystem>
+#include <map>
+
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif // __APPLE__
 
 namespace djv
 {
@@ -65,6 +73,7 @@ namespace djv
             addAction(actions["Reload"]);
             addAction(actions["VersionUp"]);
             addAction(actions["VersionDown"]);
+            addAction(actions["ExportStill"]);
             addDivider();
             addAction(actions["OpenPlaylist"]);
             addAction(actions["SavePlaylist"]);
@@ -81,8 +90,13 @@ namespace djv
             addDivider();
             p.menus["MediaReferences"] = addSubMenu("Media References");
             addAction(actions["NextMediaReference"]);
+#if !(defined(__APPLE__) && TARGET_OS_IPHONE)
+            // A tablet's applications are not quit from inside: the
+            // system suspends and ends them, and a loop that returned
+            // left a black screen.
             addDivider();
             addAction(actions["Exit"]);
+#endif // TARGET_OS_IPHONE
 
             p.filesObserver = ftk::ListObserver<std::shared_ptr<models::FilesModelItem> >::create(
                 app->getFilesModel()->observeFiles(),
@@ -292,12 +306,13 @@ namespace djv
         {
             FTK_P();
             p.menus["RecentPlaylists"]->clear();
+            const auto labels = getRecentLabels(value);
             for (auto i = value.rbegin(); i != value.rend(); ++i)
             {
                 const auto path = *i;
                 auto weak = std::weak_ptr<FileMenu>(std::dynamic_pointer_cast<FileMenu>(shared_from_this()));
                 auto action = ftk::Action::create(
-                    path.get(),
+                    labels[value.rend() - i - 1],
                     [weak, path]
                     {
                         if (auto widget = weak.lock())
@@ -309,6 +324,7 @@ namespace djv
                             widget->close();
                         }
                     });
+                action->setTooltip(path.get());
                 p.menus["RecentPlaylists"]->addAction(action);
             }
         }
@@ -318,13 +334,14 @@ namespace djv
             FTK_P();
             p.menus["Recent"]->clear();
             // The newest ten; the recent files dialog has the rest.
+            const auto labels = getRecentLabels(value);
             size_t count = 0;
             for (auto i = value.rbegin(); i != value.rend() && count < 10; ++i, ++count)
             {
                 const auto path = *i;
                 auto weak = std::weak_ptr<FileMenu>(std::dynamic_pointer_cast<FileMenu>(shared_from_this()));
                 auto action = ftk::Action::create(
-                    path.get(),
+                    labels[value.rend() - i - 1],
                     [weak, path]
                     {
                         if (auto widget = weak.lock())
@@ -336,6 +353,7 @@ namespace djv
                             widget->close();
                         }
                     });
+                action->setTooltip(path.get());
                 p.menus["Recent"]->addAction(action);
             }
         }

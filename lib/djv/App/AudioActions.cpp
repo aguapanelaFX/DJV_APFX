@@ -3,6 +3,8 @@
 
 #include <djv/App/AudioActions.h>
 
+#include <djv/UI/Tooltips.h>
+
 #include <djv/App/App.h>
 #include <djv/Models/AudioModel.h>
 
@@ -28,7 +30,7 @@ namespace djv
             // Register the commands.
             _addCommand(
                 "VolumeUp",
-                "Increase the audio volume.",
+                ui::tooltip("Audio/VolumeUp"),
                 [appWeak](const nlohmann::json&)
                 {
                     if (auto app = appWeak.lock())
@@ -39,7 +41,7 @@ namespace djv
 
             _addCommand(
                 "VolumeDown",
-                "Decrease the audio volume.",
+                ui::tooltip("Audio/VolumeDown"),
                 [appWeak](const nlohmann::json&)
                 {
                     if (auto app = appWeak.lock())
@@ -50,7 +52,7 @@ namespace djv
 
             _addCheckCommand(
                 "Mute",
-                "Toggle the audio mute.",
+                ui::tooltip("Audio/Mute"),
                 [appWeak](const nlohmann::json& args)
                 {
                     const bool value = args.at("value").get<bool>();
@@ -73,9 +75,9 @@ namespace djv
                 _checkCommand("Mute"));
 
             // Register the shortcuts.
-            _addShortcut("VolumeUp", ftk::Key::Period);
-            _addShortcut("VolumeDown", ftk::Key::Comma);
-            _addShortcut("Mute", ftk::Key::M);
+            _addShortcut("VolumeUp");
+            _addShortcut("VolumeDown");
+            _addShortcut("Mute");
 
             _shortcutsUpdate(app->getSettingsModel()->getShortcuts());
 

@@ -23,9 +23,14 @@ namespace djv
         private:
             void _strokes();
             void _erase();
+            void _pick();
             void _clearFrame();
+            void _clearSources();
+            void _removeSource();
             void _undo();
             void _serialize();
+            void _liveStroke();
+            void _timeMap();
         };
     }
 }
